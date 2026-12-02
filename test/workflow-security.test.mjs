@@ -51,15 +51,33 @@ test('the review runs with Read, grep and glob only, project settings off, and t
   // The "Claude review" step alone: the wrap-up has flags of its own, which must not stand in for these.
   const review = slice('- name: Claude review', 'id: session');
   assert.ok(!review.includes('--resume'));
-  for (const flag of ['--restricted', '--tools Read', '--allowedTools Read,mcp__search__grep,mcp__search__glob', '--strict-mcp-config']) own(review, flag);
+  // Read alone, plus the Agent tool only when the diff continues in further parts.
+  for (const flag of ['--restricted', "--tools ${{ steps.diff.outputs.more && 'Read,Agent' || 'Read' }}", '--allowedTools Read,mcp__search__grep,mcp__search__glob', '--strict-mcp-config', '--max-budget-usd 40']) own(review, flag);
   // The whole deny list, so no entry can go unnoticed: /proc and the host, the home directory's dotfiles, the
-  // runner's credentials under the home directory and in the workspace, and the action's GitHub tools.
-  assert.equal(/--disallowedTools "([^"]+)"/.exec(review)[1], 'Read(//proc/**),Read(//sys/**),Read(//dev/**),Read(//etc/**),Read(//run/**),Read(//var/**),Read(//tmp/**),Read(//root/**),Read(~/.*),Read(~/.*/**),Read(~/**/.credentials*),Read(~/**/.runner),Read(~/**/.env),Read(~/**/.env.*),Read(**/.credentials*),Read(**/.runner),Read(**/.env),Read(**/.env.*),mcp__github_comment,mcp__github_inline_comment,mcp__github_ci,mcp__github');
+  // runner's credentials under the home directory and in the workspace, the action's GitHub tools, and every
+  // subagent type but the one the search step defines.
+  assert.equal(/--disallowedTools "([^"]+)"/.exec(review)[1], 'Read(//proc/**),Read(//sys/**),Read(//dev/**),Read(//etc/**),Read(//run/**),Read(//var/**),Read(//tmp/**),Read(//root/**),Read(~/.*),Read(~/.*/**),Read(~/**/.credentials*),Read(~/**/.runner),Read(~/**/.env),Read(~/**/.env.*),Read(**/.credentials*),Read(**/.runner),Read(**/.env),Read(**/.env.*),mcp__github_comment,mcp__github_inline_comment,mcp__github_ci,mcp__github,Agent(general-purpose),Agent(Explore),Agent(Plan),Agent(claude),Agent(statusline-setup),Agent(fork)');
+  // The subagent definition is the last flag, so a quoting slip in its value cannot drop one behind it, and
+  // subagents run in the foreground, start none of their own, and at most 6 run at once.
+  assert.match(review, /^\s+--agents '\$\{\{ steps\.search\.outputs\.agents \}\}'\n\s+prompt: \|$/m);
+  assert.match(claude, /^      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1'\n      CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1'\n      CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '6'$/m);
   // The wrap-up resumes that session with the token in the same checkout: every tool denied, project settings off.
   const wrapup = slice('- name: Claude verdict from what it read', 'id: result');
   for (const flag of ['--resume ${{ steps.session.outputs.id }}', '--restricted', '--tools Read', '--disallowedTools Read "mcp__*"', '--strict-mcp-config']) own(wrapup, flag);
+  assert.ok(!wrapup.includes('Agent'));
   // Both steps name Codex alone as the bot whose pushes may start them.
   assert.deepEqual([...claude.matchAll(/allowed_bots: (\S+)/g)].map(m => m[1]), ['chatgpt-codex-connector', 'chatgpt-codex-connector']);
+});
+
+test('the diff step picks one of the two reviewers by size, and the extraction checks the answers against that pick', () => {
+  const claude = job('claude');
+  // The only line that names a model: a pull request can make its diff larger or smaller, never name another one.
+  assert.deepEqual(claude.match(/claude-[a-z]+-\d[\w.-]*/g).filter(m => !m.startsWith('claude-code') && !m.startsWith('claude-execution')), ['claude-opus-5-5', 'claude-mythos-5-2']);
+  assert.match(claude, /^\s+if \[ "\$parts" -gt 1 \]; then model=claude-opus-5-5; effort=xhigh; else model=claude-mythos-5-2; effort=high; fi$/m);
+  // The review, its wrap-up and the model check all follow that output.
+  assert.equal(claude.split('--model ${{ steps.diff.outputs.model }}\n            --effort ${{ steps.diff.outputs.effort }}\n').length - 1, 2);
+  assert.equal(claude.split('MODEL: ${{ steps.diff.outputs.model }}').length - 1, 1);
+  assert.doesNotMatch(claude, /\$\{\{ env\.MODEL \}\}|^\s+MODEL: claude/m);
 });
 
 test('the prompt tells the model that what it reads is data, and that the rules come from the base branch', () => {

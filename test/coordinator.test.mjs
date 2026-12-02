@@ -259,6 +259,8 @@ test('Claude out of turns → its session is resumed for a verdict, and its answ
   const r = await session([init(), { type: 'result', subtype: 'error_max_turns', is_error: true }]);
   assert.equal(r.id, ID);
   assert.equal(r.kept, true);
+  // Out of budget, which a review that keeps starting subagents reaches first, is resumed the same way.
+  assert.equal((await session([init(), { type: 'result', subtype: 'error_max_budget_usd', is_error: true }])).id, ID);
 });
 
 test('Claude failed for another reason → nothing to resume', async () => {
@@ -290,7 +292,7 @@ test('no execution file → a warning, nothing to resume', async () => {
 });
 
 // The verdict extractor: a verdict counts only when every answer came from the gate's model.
-const GATE = 'claude-mythos-5-2';
+const GATE = 'claude-opus-5-5';
 const answer = (model = GATE) => ({ type: 'assistant', message: { model, content: [{ type: 'text', text: '…' }] } });
 const done = (text, models = [GATE]) => ({ type: 'result', subtype: 'success', is_error: false, result: text, modelUsage: Object.fromEntries(models.map(m => [m, {}])) });
 const gateInit = (servers = [{ name: 'search', status: 'connected' }]) => ({ type: 'system', subtype: 'init', model: GATE, mcp_servers: servers });
@@ -316,7 +318,7 @@ async function verdict(messages, { token = 'true', first, files = {}, parts = ''
 test('turns, time and cost of both runs go to the job summary', async () => {
   const first = [gateInit(), answer(), { type: 'result', subtype: 'error_max_turns', is_error: true, num_turns: 100, duration_ms: 1500000, total_cost_usd: 2.5 }];
   const r = await verdict([gateInit(), answer(), { ...done('VERDICT: CLEAN\nNot reviewed: none'), num_turns: 1, duration_ms: 30000, total_cost_usd: 0.25 }], { first });
-  assert.deepEqual(r.summary, ['Claude review: 101 turns, 25.5 min, $2.75, verdict clean\n']);
+  assert.deepEqual(r.summary, [`Claude review by ${GATE}: 101 turns, 25.5 min, $2.75, verdict clean\n`]);
   const none = await verdict(undefined);
   assert.deepEqual(none.summary, []);
 });
@@ -336,8 +338,9 @@ test('a finding is anchored to its quoted line: kept, moved, or marked unverifie
 });
 
 // A Read as the record holds it: the call, and a result whose lines carry their numbers, as Read prints them.
-const read = (id, path, input = {}) => ({ type: 'assistant', message: { model: GATE, content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: path, ...input } }] } });
-const result = (id, content) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: content === false, content: content === false ? 'File content exceeds maximum allowed tokens' : content }] } });
+// As Claude Code records them: a message of the session itself carries an explicit null where a subagent's names its Agent call.
+const read = (id, path, input = {}) => ({ type: 'assistant', parent_tool_use_id: null, message: { model: GATE, content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: path, ...input } }] } });
+const result = (id, content) => ({ type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: content === false, content: content === false ? 'File content exceeds maximum allowed tokens' : content }] } });
 const numbered = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `${from + i}\tline`).join('\n');
 // A diff of the named files, each with that many lines.
 const diffOf = (...files) => files.map(([name, n]) => [`diff --git a/${name} b/${name}`, ...Array(n - 1).fill('+x')].join('\n')).join('\n') + '\n';
@@ -409,12 +412,53 @@ test('a successful Read outside the workspace gives no verdict, and the answer i
   assert.equal((await run('./.ai-review.diff', '1\tx\n2\tx')).verdict, 'unavailable');
 });
 
+test('the Reads of a subagent count for the workspace check and not for the diff, and any subagent but a plain reviewer gives no verdict', async () => {
+  const files = { '.ai-review.diff': diffOf(['a.js', 2]), '.ai-review.diff.2': diffOf(['b.js', 2]) };
+  // As Claude Code records a subagent: the session's Agent call, then the subagent's messages under that call's id.
+  const agent = (id, input = {}, name = 'Agent') => ({ type: 'assistant', parent_tool_use_id: null, message: { model: GATE, content: [{ type: 'tool_use', id, name, input: { subagent_type: 'reviewer', description: 'b.js', prompt: 'Review b.js', ...input } }] } });
+  const sub = (m, model = GATE, parent = 'a1') => ({ ...m, parent_tool_use_id: parent, message: m.type === 'assistant' ? { ...m.message, model } : m.message });
+  const own = [read('t1', '/w/.ai-review.diff'), result('t1', numbered(1, 2)), read('t2', '/w/.ai-review.diff.2'), result('t2', numbered(1, 2))];
+  const run = (...messages) => verdict([gateInit(), ...messages, result('a1', 'NONE'), answer(), done('VERDICT: CLEAN')], { files, parts: '2' });
+  // The session read both parts itself, and its subagent read a file of the checkout.
+  assert.equal((await run(...own, agent('a1'), sub(read('s1', '/w/b.js')), sub(result('s1', '1\tx')))).verdict, 'clean');
+  // The second part read by the subagent alone: the session that answers has not read it.
+  const unread = 'VERDICT: FINDINGS\n1. [P1] b.js — not reviewed: the execution record shows no Read of 2 of the 4 lines of the diff, in these files — review them yourself before merging';
+  const handed = (...part2) => run(...own.slice(0, 2), agent('a1'), ...part2);
+  assert.equal((await handed(sub(read('s1', '/w/.ai-review.diff.2')), sub(result('s1', numbered(1, 2))))).text, unread);
+  // Only an explicit null marks the session's own Read, on the call and on the result: no mark at all, an empty
+  // one, or a mark on one of the two only, is not the session's.
+  const bare = ({ parent_tool_use_id, ...m }) => m;
+  for (const mark of [(m) => bare(m), (m) => sub(m, GATE, ''), (m) => sub(m, GATE, undefined)]) {
+    assert.equal((await handed(mark(read('s1', '/w/.ai-review.diff.2')), mark(result('s1', numbered(1, 2))))).text, unread);
+  }
+  assert.equal((await handed(read('s1', '/w/.ai-review.diff.2'), sub(result('s1', numbered(1, 2))))).text, unread);
+  assert.equal((await handed(sub(read('s1', '/w/.ai-review.diff.2')), result('s1', numbered(1, 2)))).text, unread);
+  // Nor does a wrap-up make it one: the first run ended out of budget with that part read by the subagent alone.
+  const cut = [gateInit(), ...own.slice(0, 2), agent('a1'), sub(read('s1', '/w/.ai-review.diff.2')), sub(result('s1', numbered(1, 2))), answer(), { type: 'result', subtype: 'error_max_budget_usd', is_error: true, modelUsage: { [GATE]: {} } }];
+  const wrapped = await verdict([gateInit(), answer(), done('VERDICT: CLEAN\nNot reviewed: none')], { first: cut, files, parts: '2' });
+  assert.equal(wrapped.text, unread);
+  // A subagent's Read outside the workspace voids the verdict like one of the session's own, and so does its model.
+  const out = await run(...own, agent('a1'), sub(read('s1', '/home/gha-review/runners/other/_work/other/other/config.php')), sub(result('s1', '1\tsecret')));
+  assert.equal(out.reason, 'the review read a file outside the repository: see the workflow run');
+  const other = await run(...own, agent('a1'), sub(read('s1', '/w/b.js'), 'claude-haiku-5-5'), sub(result('s1', '1\tx')));
+  assert.equal(other.reason, `answers from claude-haiku-5-5, not ${GATE}`);
+  // A copy of its own, another type, or no type (Claude Code then starts its general-purpose one), under either
+  // name of the tool, from the session or from inside a subagent: no verdict.
+  const stray = 'the review called for a subagent other than its reviewer, or for one in a copy of its own: re-run';
+  for (const call of [agent('a1', { isolation: 'worktree' }), agent('a1', { isolation: 'remote' }, 'Task'), agent('a1', { subagent_type: 'general-purpose' }), agent('a1', { subagent_type: undefined }), agent('a1', { subagent_type: 'Explore' }, 'Task')]) {
+    const r = await run(...own, call);
+    assert.equal(r.verdict, 'unavailable');
+    assert.equal(r.reason, stray);
+  }
+  assert.equal((await run(...own, agent('a1'), sub(agent('a2', { subagent_type: 'general-purpose' })))).reason, stray);
+});
+
 test('no verdict names its cause from the API error lines, so the session knows whether to renew, wait or re-run', async () => {
   // Claude Code labels an API error message `<synthetic>`, which the model check refuses first; the cause still lands.
   const apiError = (text) => ({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text }] } });
   const failed = { type: 'result', subtype: 'error_during_execution', is_error: true, modelUsage: { [GATE]: {} } };
   const reason = async (...m) => (await verdict([gateInit(), answer(), ...m, failed])).reason;
-  assert.match(await reason(apiError('API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired"}}')), /^answers from <synthetic>, not claude-mythos-5-2; the token was rejected/);
+  assert.match(await reason(apiError('API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"OAuth token has expired"}}')), new RegExp(`^answers from <synthetic>, not ${GATE}; the token was rejected`));
   assert.match(await reason(apiError("API Error: 429 You've hit your limit · resets 3pm")), /; the subscription usage limit was hit/);
   assert.match(await reason(apiError('API Error: 529 {"type":"error","error":{"type":"overloaded_error"}}')), /; the API was unavailable/);
   assert.equal(await reason({ ...failed, result: 'fetch failed' }), 'no verdict: error_during_execution; the API was unavailable (overloaded or a server error): re-run now');
@@ -488,7 +532,7 @@ test('a review without the search server gives no verdict', async () => {
 test('an answer from another model gives no verdict', async () => {
   const r = await verdict([gateInit(), answer('claude-mythos-5-1'), done('VERDICT: CLEAN', [GATE, 'claude-mythos-5-1'])]);
   assert.equal(r.verdict, 'unavailable');
-  assert.match(r.reason, /claude-mythos-5-1, not claude-mythos-5-2/);
+  assert.match(r.reason, new RegExp(`claude-mythos-5-1, not ${GATE}`));
 });
 
 test('a missing token is named as the reason', async () => {
@@ -522,7 +566,7 @@ test('a failed search-tool setup is named as the reason', async () => {
 test('files a wrap-up never read become a finding', async () => {
   const clean = await verdict([gateInit(), answer(), done('VERDICT: CLEAN\nNot reviewed: src/a.js, src/b.js')]);
   assert.equal(clean.verdict, 'findings');
-  assert.equal(clean.text, 'VERDICT: FINDINGS\n1. [P1] src/a.js, src/b.js — not reviewed: the review ran out of turns before reading these — review them yourself before merging');
+  assert.equal(clean.text, 'VERDICT: FINDINGS\n1. [P1] src/a.js, src/b.js — not reviewed: the review ran out of turns or budget before reading these — review them yourself before merging');
   const more = await verdict([gateInit(), answer(), done('VERDICT: FINDINGS\n1. [P0] x.js:1 — a — b → c — d\nNot reviewed: y.js')]);
   assert.equal(more.verdict, 'findings');
   assert.match(more.text, /^VERDICT: FINDINGS\n1\. \[P0\] x\.js:1 .*\n2\. \[P1\] y\.js — not reviewed/);
@@ -566,7 +610,7 @@ test('a resumed answer cannot drop the findings of the first one: they are carri
   assert.equal(swapped.text, 'VERDICT: FINDINGS\n1. [P1] lib/a.js:1 — x — y → z — w\n2. [P1] c.js:3 — q — r → s — t\n3. [P0] src/b.js:2 — y — z → w — v');
   // Both kept → nothing added; unread files still come after.
   const both = await verdict([gateInit(), answer(), done('VERDICT: FINDINGS\n1. [P1] a.js:1 — x — y → z — w\n2. [P0] src/b.js:2 — y — z → w — v\nNot reviewed: d.js')], { first: two });
-  assert.equal(both.text, 'VERDICT: FINDINGS\n1. [P1] a.js:1 — x — y → z — w\n2. [P0] src/b.js:2 — y — z → w — v\n3. [P1] d.js — not reviewed: the review ran out of turns before reading these — review them yourself before merging');
+  assert.equal(both.text, 'VERDICT: FINDINGS\n1. [P1] a.js:1 — x — y → z — w\n2. [P0] src/b.js:2 — y — z → w — v\n3. [P1] d.js — not reviewed: the review ran out of turns or budget before reading these — review them yourself before merging');
   // A severity in prose without a file is carried over too, rather than matched loosely.
   const prose = [gateInit(), answer(), done('There is a [P1] bug in the alerts.\n\nVERDICT: FINDINGS')];
   const loose = await verdict([gateInit(), answer(), done('VERDICT: FINDINGS\n1. [P1] debug.js:1 — x — y → z — w\nNot reviewed: none')], { first: prose });
