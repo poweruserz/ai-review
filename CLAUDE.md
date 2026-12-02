@@ -60,12 +60,12 @@ A job of a reusable workflow checks out the caller's pull request, not this repo
 
 The model reads untrusted code, so the job it runs in can write nothing. The steps of `claude`, by `id`:
 
-1. `diff` (bash) writes `.ai-review.diff`, `.ai-review.skipped.diff` (lockfiles, generated files, clipped files) and `.ai-review.rules` (the `AGENTS.md` files of the base commit, so a pull request cannot rewrite its own rules). A diff past 40,000 bytes continues in `.ai-review.diff.2`, `.3` and so on, each small enough for one Read.
+1. `diff` (bash) writes `.ai-review.diff`, `.ai-review.skipped.diff` (lockfiles, generated files, clipped files) and `.ai-review.rules` (the `AGENTS.md` files of the base commit, so a pull request cannot rewrite its own rules). A diff past 40,000 bytes continues in `.ai-review.diff.2`, `.3` and so on, each small enough for one Read. The step also picks the reviewer by that size (outputs `model` and `effort`): Mythos 5.2 at high effort for a diff in one part, Opus 5.5 at xhigh effort for a larger one.
 2. `context` writes `.ai-review.context`: the pull request text, the previous Claude review, the owner's rulings, and the diff since that review.
-3. `search` writes the embedded MCP server (grep and glob through git, no shell).
-4. `claude` runs the review with Read, grep and glob only.
-5. `session` and `wrapup` resume the same session with tools off when it ran out of turns or wrapped the verdict in other text.
-6. `result` checks the execution record (gate model on every answer, search server connected, no Read outside the workspace, answer shape, every line of the diff returned by a Read), anchors each finding to its quoted line, carries over findings that a resumed answer dropped, and scrubs credentials. Its outputs are `verdict` (`clean`, `findings` or `unavailable`), `text` and `reason`.
+3. `search` writes the embedded MCP server (grep and glob through git, no shell) and the definition of `reviewer`, the one subagent type (output `agents`).
+4. `claude` runs the review with Read, grep and glob only. A diff in several parts also gets the Agent tool, to hand areas of it to `reviewer` subagents that hold the same three tools and cannot start subagents of their own.
+5. `session` and `wrapup` resume the same session with tools off when it ran out of turns or budget, or wrapped the verdict in other text.
+6. `result` checks the execution record (the model the `diff` step picked on every answer, a subagent's included; search server connected; no Read outside the workspace, by the session or a subagent; no call for a subagent other than a plain `reviewer`; answer shape; every line of the diff returned by a Read of the session itself, which is one whose call and result both carry `parent_tool_use_id: null`), anchors each finding to its quoted line, carries over findings that a resumed answer dropped, and scrubs credentials. Its outputs are `verdict` (`clean`, `findings` or `unavailable`), `text` and `reason`.
 
 ### State is comments and statuses
 
@@ -82,7 +82,7 @@ No run hands state to the next one. Each job reads the pull request afresh, and 
 
 ### Fail closed
 
-The Claude review is the security gate. Anything unknown must end as `error` or `failure`, never `success`: no verdict, an answer from another model, a search server that did not start, an answer outside the two permitted shapes, changed files the model did not read, a diff line no Read returned, a Read outside the checkout. The extraction may move or mark a finding, and never drops one. Keep that direction in any change to the `result` and `decide` steps.
+The Claude review is the security gate. Anything unknown must end as `error` or `failure`, never `success`: no verdict, an answer from another model, a search server that did not start, an answer outside the two permitted shapes, changed files the model did not read, a diff line no Read of the session itself returned, a Read outside the checkout, a call for any subagent but `reviewer` or for one with `isolation`, a Read that is not marked as the session's own. The extraction may move or mark a finding, and never drops one. Keep that direction in any change to the `result` and `decide` steps.
 
 ## Tests
 
@@ -91,9 +91,9 @@ The Claude review is the security gate. Anything unknown must end as `error` or 
 - A tested step keeps its `id:` within the 12 lines above its `script: |` or `run: |` line.
 - A `github-script` step uses only what its `stepScript` call passes in (`github`, `context`, `core`, `exec`, `require`, depending on the step). A new global, or a `require` that the fake does not serve, fails the test.
 - `run()` in `test/coordinator.test.mjs` defaults to `codexFixes: 'true'`. Pass `codexFixes: 'false'` to test the path that production takes.
-- `test/workflow-security.test.mjs` quotes source text: the action pins (a commit each; `.github/dependabot.yml` proposes the Claude action's new releases), the job list, the `claude` job's permissions, the tool flags, the whole Read deny list, and the logins the coordinator trusts. Changing one of those lines means changing the test on purpose, in the same commit.
+- `test/workflow-security.test.mjs` quotes source text: the action pins (a commit each; `.github/dependabot.yml` proposes the Claude action's new releases), the job list, the `claude` job's permissions, the tool flags, the whole deny list (Read paths and subagent types), the line that picks the reviewer by size, and the logins the coordinator trusts. Changing one of those lines means changing the test on purpose, in the same commit.
 
-Steps by test file: `decide`, `session`, `result` and `post` in `coordinator.test.mjs`; `context` in `context-step.test.mjs`; `diff` in `diff-step.test.mjs`. The counting rules of `scripts/review-outcomes.mjs` are in `review-outcomes.test.mjs`.
+Steps by test file: `decide`, `session`, `result` and `post` in `coordinator.test.mjs`; `context` in `context-step.test.mjs`; `diff`, and the subagent definition of `search`, in `diff-step.test.mjs`. The counting rules of `scripts/review-outcomes.mjs` are in `review-outcomes.test.mjs`.
 
 ## What changes together
 
@@ -111,5 +111,6 @@ Nothing but you keeps these in step:
 - `caller.yml` and `.github/workflows/ai-review.yml`, which are identical copies. A caller change reaches the other repositories only when `enrol.sh` is run for each.
 - The `codex-review-state:v1` parsing in the `decide` step and in `scripts/nudge-codex.mjs`.
 - The status descriptions. `nudge-codex.mjs` matches `waiting for Codex` at the start, and sessions act on the wording.
-- The gate model: `MODEL` in `review.yml`, `GATE` in `test/coordinator.test.mjs`, and the README.
+- The two reviewers and the size rule: the `if [ "$parts" -gt 1 ]` line of the `diff` step (the only place a model is named; `MODEL` in the `result` step follows it), the tests that quote it (`test/diff-step.test.mjs`, `test/workflow-security.test.mjs`), the pull request text in `scripts/enrol.sh`, and the README. `GATE` in `test/coordinator.test.mjs` is only the name its fakes use.
+- What a subagent may do: the `--tools` and `--disallowedTools` lines and the three `CLAUDE_CODE_…` subagent variables of the `claude` job, the `reviewer` definition in the `search` step, the prompt paragraph that tells the session how to use it, and the checks in `result` (its Reads count for the workspace check, not for the diff).
 - A behavior change, its comment in `review.yml`, and its paragraph in `README.md`.
