@@ -73,7 +73,7 @@ test('the diff step picks one of the two reviewers by size, and the extraction c
   const claude = job('claude');
   // The only line that names a model: a pull request can make its diff larger or smaller, never name another one.
   assert.deepEqual(claude.match(/claude-[a-z]+-\d[\w.-]*/g).filter(m => !m.startsWith('claude-code') && !m.startsWith('claude-execution')), ['claude-opus-5-5', 'claude-mythos-5-2']);
-  assert.match(claude, /^\s+if \[ "\$parts" -gt 1 \]; then model=claude-opus-5-5; effort=xhigh; else model=claude-mythos-5-2; effort=high; fi$/m);
+  assert.match(claude, /^\s+if \[ "\$parts" -gt 1 \]; then model=claude-opus-5-5; effort=xhigh; else model=claude-mythos-5-2; effort=medium; fi$/m);
   // The review, its wrap-up and the model check all follow that output.
   assert.equal(claude.split('--model ${{ steps.diff.outputs.model }}\n            --effort ${{ steps.diff.outputs.effort }}\n').length - 1, 2);
   assert.equal(claude.split('MODEL: ${{ steps.diff.outputs.model }}').length - 1, 1);

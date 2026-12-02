@@ -156,6 +156,6 @@ test('a diff under 40,000 bytes stays one file', () => {
   git(dir, 'switch', '-q', '-c', 'pr');
   const head = commit({ 'a.js': 'const a = 2;\n' }, 'pr');
   const { output } = run(dir, base, head);
-  assert.match(output, /^parts=1\nmore=\nmodel=claude-mythos-5-2\neffort=high$/m);
+  assert.match(output, /^parts=1\nmore=\nmodel=claude-mythos-5-2\neffort=medium$/m);
   assert.ok(!existsSync(join(dir, '.ai-review.diff.2')));
 });
