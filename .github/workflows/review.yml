@@ -171,7 +171,10 @@ jobs:
           # fits one part, medium caught the same 1 as high and raised the same other finding, in 2.6 minutes for
           # the 6 against 8.3. One run each, and one catchable bug cannot show a small loss. This line is the
           # only place a model is named: a pull request can change its size, and never name another model.
-          if [ "$parts" -gt 1 ]; then model=claude-opus-5-5; effort=xhigh; else model=claude-mythos-5-2; effort=medium; fi
+          # Mythos 5.2's usage ran out on 2026-12-10, so until the owner moves it back every diff goes to Opus 5.5
+          # at xhigh effort; subagents still follow the size (see the review step). To move it back, restore the
+          # line this one replaced from commit fdc7a5e, with its tests.
+          model=claude-opus-5-5; effort=xhigh
           { echo "parts=$parts"; echo "more=$more"; echo "model=$model"; echo "effort=$effort"; } >> "$GITHUB_OUTPUT"
           if [ -s "$RUNNER_TEMP/diff.over" ]; then { printf '===== The whole diff of each file clipped in ./.ai-review.diff =====\n'; cat "$RUNNER_TEMP/diff.over"; } >> .ai-review.skipped.diff; fi
           rm -f "$RUNNER_TEMP/diff.full" "$RUNNER_TEMP/diff.body" "$RUNNER_TEMP/diff.over" "$RUNNER_TEMP/diff.whole"

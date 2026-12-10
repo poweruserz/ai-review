@@ -69,11 +69,11 @@ test('the review runs with Read, grep and glob only, project settings off, and t
   assert.deepEqual([...claude.matchAll(/allowed_bots: (\S+)/g)].map(m => m[1]), ['chatgpt-codex-connector', 'chatgpt-codex-connector']);
 });
 
-test('the diff step picks one of the two reviewers by size, and the extraction checks the answers against that pick', () => {
+test('the diff step picks the reviewer, and the extraction checks the answers against that pick', () => {
   const claude = job('claude');
   // The only line that names a model: a pull request can make its diff larger or smaller, never name another one.
-  assert.deepEqual(claude.match(/claude-[a-z]+-\d[\w.-]*/g).filter(m => !m.startsWith('claude-code') && !m.startsWith('claude-execution')), ['claude-opus-5-5', 'claude-mythos-5-2']);
-  assert.match(claude, /^\s+if \[ "\$parts" -gt 1 \]; then model=claude-opus-5-5; effort=xhigh; else model=claude-mythos-5-2; effort=medium; fi$/m);
+  assert.deepEqual(claude.match(/claude-[a-z]+-\d[\w.-]*/g).filter(m => !m.startsWith('claude-code') && !m.startsWith('claude-execution')), ['claude-opus-5-5']);
+  assert.match(claude, /^\s+model=claude-opus-5-5; effort=xhigh$/m);
   // The review, its wrap-up and the model check all follow that output.
   assert.equal(claude.split('--model ${{ steps.diff.outputs.model }}\n            --effort ${{ steps.diff.outputs.effort }}\n').length - 1, 2);
   assert.equal(claude.split('MODEL: ${{ steps.diff.outputs.model }}').length - 1, 1);
