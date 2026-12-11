@@ -102,8 +102,64 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # One file of context, so it costs the reviewer one Read: what the pull request says it does (an intended
+      # behavior change is otherwise a false positive), and on a later push the previous Claude review and the
+      # owner's rulings on it, so a rejected finding is not raised again in new words on every push and one that
+      # still holds keeps its wording (the session matches findings by their text), plus the changes since the
+      # commit that review saw, so the fixes themselves are checked first. All data for the prompt, which says so.
+      # On a later push whose previous review read its whole diff, only the changes since that review's commit are
+      # reviewed again (output `since`, read by the diff step and the prompt; README, "only the changes since"). It
+      # runs before the diff step removes the symlinks, so it removes its own file first: writing through a symlink
+      # the pull request committed at that path would overwrite a file outside the checkout.
+      - name: Write the pull request context
+        id: context
+        if: env.HAS_TOKEN == 'true'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          retries: 3
+          script: |
+            const fs = require('fs');
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+            const head = process.env.HEAD_SHA, base = process.env.BASE_SHA;
+            const git = async (...args) => (await exec.getExecOutput('git', args, { silent: true })).stdout;
+            const cut = (s, max) => (s.length > max ? `${s.slice(0, max)}\n… cut at ${max} characters` : s);
+            const parts = [`===== The pull request =====\nTitle: ${pr.title}\nBranch: ${pr.head.ref} into ${pr.base.ref}\n\n${cut(pr.body ?? '', 8000).trim() || '(no description)'}\n\nCommits:\n${cut(await git('log', '--no-merges', '--format=%h %s%n%b', `${base}..${head}`), 8000).trim()}`];
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number, per_page: 100 });
+            let since, narrow = false;
+            const claude = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith('<!-- ai-review:claude '));
+            const g = claude && /^<!-- ai-review:claude sha=([0-9a-f]{40}) verdict=(clean|findings) -->/.exec(claude.body);
+            // A review of this very head (a re-run) would only echo itself, and one that gave no verdict says nothing.
+            if (g && g[1] !== head) {
+              const lines = claude.body.split('\n');
+              const fences = lines.map((l, i) => (/^`{3,}/.test(l) ? i : -1)).filter(i => i >= 0);
+              const text = (fences.length >= 2 ? lines.slice(fences[0] + 1, fences.at(-1)) : lines.slice(3)).join('\n').trim();
+              const ancestor = await exec.exec('git', ['merge-base', '--is-ancestor', g[1], head], { ignoreReturnCode: true, silent: true }) === 0;
+              parts.push(`===== The previous Claude review, of commit ${g[1].slice(0, 7)} (${ancestor ? 'an earlier commit of this pull request' : 'not an ancestor of this head: the branch was rewritten since'}) =====\n${text}`);
+              // Only a review that read its whole diff covers it: a "Not reviewed" line naming files, or a finding the
+              // extraction carried for unread lines, brings back the whole diff, and so does a rewritten branch.
+              narrow = ancestor && /^Not reviewed: none$/im.test(text) && !/ — not reviewed: /.test(text);
+              if (narrow) core.setOutput('since', g[1]);
+              else if (ancestor) since = { sha: g[1], diff: await git(`--attr-source=${base}`, 'diff', g[1], head) };
+            }
+            // Only the owner's rulings: anyone can comment on a public repository. Newest first, within a budget.
+            const marker = '<!-- ai-review:ruled sha=';
+            let budget = 8000;
+            for (const r of comments.filter(c => c.user.login === owner && c.body.startsWith(marker)).reverse()) {
+              const body = r.body.split('\n').slice(1).join('\n').trim();
+              if (body.length > budget) continue;
+              budget -= body.length;
+              parts.push(`===== The ruling of the owner on commit ${r.body.slice(marker.length, marker.length + 7)}, ${r.created_at.slice(0, 10)} =====\n${body}`);
+            }
+            if (since) parts.push(`===== The changes since commit ${since.sha.slice(0, 7)}, which that review saw =====\n${since.diff.trim()}`);
+            if (narrow) parts.push(`===== The changes since commit ${g[1].slice(0, 7)}, which that review saw, are the diff under review: ./.ai-review.diff =====`);
+            fs.rmSync('.ai-review.context', { force: true }); // removes a symlink there instead of following it
+            fs.writeFileSync('.ai-review.context', `${parts.join('\n\n')}\n`, { flag: 'wx' });
+
       - name: Write the pull request diff and the review rules
         id: diff
+        env:
+          SINCE: ${{ steps.context.outputs.since }}
         run: |
           set -euo pipefail
           # A symlink in the tree could point Read at /proc or the home directory past the path rules below, or make
@@ -119,7 +175,15 @@ jobs:
           for n in "${noise[@]}"; do keep+=(":(exclude,glob)**/$n"); skip+=(":(glob)**/$n"); done
           # Attributes come from the base commit, not the checkout: a .gitattributes line the pull request adds
           # (`auth.js -diff`) would otherwise show its own change as "Binary files differ". Needs git 2.40.
-          gdiff() { git --attr-source="$BASE_SHA" diff --merge-base "$BASE_SHA" "$HEAD_SHA" "$@"; }
+          # On a later push the context step may name the commit the previous review read whole: then only the changes
+          # since it are the diff. Checked again here, so a `since` that is not an earlier commit of this head stops
+          # the review instead of narrowing it.
+          from=(--merge-base "$BASE_SHA")
+          if [ -n "${SINCE:-}" ]; then
+            [[ "$SINCE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$SINCE" "$HEAD_SHA" || { echo "since $SINCE is not an earlier commit of $HEAD_SHA" >&2; exit 1; }
+            from=("$SINCE")
+          fi
+          gdiff() { git --attr-source="$BASE_SHA" diff "${from[@]}" "$HEAD_SHA" "$@"; }
           # 8 lines of context instead of 3, so a hunk shows its function more often and costs no Read.
           gdiff -U8 -- . "${keep[@]}" > "$RUNNER_TEMP/diff.full"
           gdiff -- "${skip[@]}" > .ai-review.skipped.diff
@@ -189,50 +253,6 @@ jobs:
             printf '\n'
           done > .ai-review.rules
           echo "rules=$([ -s .ai-review.rules ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-
-      # One file of context, so it costs the reviewer one Read: what the pull request says it does (an intended
-      # behavior change is otherwise a false positive), and on a later push the previous Claude review and the
-      # owner's rulings on it, so a rejected finding is not raised again in new words on every push and one that
-      # still holds keeps its wording (the session matches findings by their text), plus the changes since the
-      # commit that review saw, so the fixes themselves are checked first. All data for the prompt, which says so.
-      - name: Write the pull request context
-        id: context
-        if: env.HAS_TOKEN == 'true'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          retries: 3
-          script: |
-            const fs = require('fs');
-            const { owner, repo } = context.repo;
-            const pr = context.payload.pull_request;
-            const head = process.env.HEAD_SHA, base = process.env.BASE_SHA;
-            const git = async (...args) => (await exec.getExecOutput('git', args, { silent: true })).stdout;
-            const cut = (s, max) => (s.length > max ? `${s.slice(0, max)}\n… cut at ${max} characters` : s);
-            const parts = [`===== The pull request =====\nTitle: ${pr.title}\nBranch: ${pr.head.ref} into ${pr.base.ref}\n\n${cut(pr.body ?? '', 8000).trim() || '(no description)'}\n\nCommits:\n${cut(await git('log', '--no-merges', '--format=%h %s%n%b', `${base}..${head}`), 8000).trim()}`];
-            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number, per_page: 100 });
-            let since;
-            const claude = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith('<!-- ai-review:claude '));
-            const g = claude && /^<!-- ai-review:claude sha=([0-9a-f]{40}) verdict=(clean|findings) -->/.exec(claude.body);
-            // A review of this very head (a re-run) would only echo itself, and one that gave no verdict says nothing.
-            if (g && g[1] !== head) {
-              const lines = claude.body.split('\n');
-              const fences = lines.map((l, i) => (/^`{3,}/.test(l) ? i : -1)).filter(i => i >= 0);
-              const text = (fences.length >= 2 ? lines.slice(fences[0] + 1, fences.at(-1)) : lines.slice(3)).join('\n').trim();
-              const ancestor = await exec.exec('git', ['merge-base', '--is-ancestor', g[1], head], { ignoreReturnCode: true, silent: true }) === 0;
-              parts.push(`===== The previous Claude review, of commit ${g[1].slice(0, 7)} (${ancestor ? 'an earlier commit of this pull request' : 'not an ancestor of this head: the branch was rewritten since'}) =====\n${text}`);
-              if (ancestor) since = { sha: g[1], diff: await git(`--attr-source=${base}`, 'diff', g[1], head) };
-            }
-            // Only the owner's rulings: anyone can comment on a public repository. Newest first, within a budget.
-            const marker = '<!-- ai-review:ruled sha=';
-            let budget = 8000;
-            for (const r of comments.filter(c => c.user.login === owner && c.body.startsWith(marker)).reverse()) {
-              const body = r.body.split('\n').slice(1).join('\n').trim();
-              if (body.length > budget) continue;
-              budget -= body.length;
-              parts.push(`===== The ruling of the owner on commit ${r.body.slice(marker.length, marker.length + 7)}, ${r.created_at.slice(0, 10)} =====\n${body}`);
-            }
-            if (since) parts.push(`===== The changes since commit ${since.sha.slice(0, 7)}, which that review saw =====\n${since.diff.trim()}`);
-            fs.writeFileSync('.ai-review.context', `${parts.join('\n\n')}\n`);
 
       # Grep and glob for the reviewer, as a read-only MCP server over git with no shell (native Claude Code builds
       # dropped the Grep and Glob tools).
@@ -426,7 +446,7 @@ jobs:
             --agents '${{ steps.search.outputs.agents }}'
           prompt: |
             Review pull request #${{ github.event.pull_request.number }} in ${{ github.repository }} at commit ${{ github.event.pull_request.head.sha }}.
-            The repository is checked out at that commit, and the full diff against the base is in ./.ai-review.diff${{ steps.diff.outputs.more && format(', which is large and continues in {0}', steps.diff.outputs.more) || '' }}.
+            The repository is checked out at that commit, and ${{ steps.context.outputs.since && format('the changes since commit {0}, whose diff the previous Claude review read whole, are', steps.context.outputs.since) || 'the full diff against the base is' }} in ./.ai-review.diff${{ steps.diff.outputs.more && format(', which is large and continues in {0}', steps.diff.outputs.more) || '' }}.
 
             Read ./.ai-review.diff whole, in one Read call with allow_large: true (it can be larger than Read's
             default limit, and reading it in parts wastes turns)${{ steps.diff.outputs.rules == 'true' && ', and in the same message read ./.ai-review.rules: the AGENTS.md files as they are on the base branch, each labelled with the directory it covers' || '' }}. ${{ steps.diff.outputs.more && 'Read every file the diff continues in whole too, each in a Read call of its own in that same message: a script checks the record of your Read calls, and the files of any diff line that no Read returned to you are reported as not reviewed. ' || '' }}Then read as much surrounding code as you need
@@ -450,6 +470,7 @@ jobs:
             number moved if the code moved. A finding the owner rejected: do not raise it again unless the code
             changed in a way that gives new evidence, and then say what is new. A finding that was fixed: nothing,
             unless the fix itself is wrong; check each fix in the changes since that commit first.
+            ${{ steps.context.outputs.since && 'The rest of the pull request was reviewed at that commit and is not reviewed again: look for both kinds of problems in the changes and where they meet the code around them, and check every previous finding against the code as it is now, so one that still holds is repeated.' || '' }}
 
             You are the last review before this change is merged and deployed, so look for two kinds of problems:
             1. Correctness: wrong results, data loss, swallowed errors, races, and behavior changes that look

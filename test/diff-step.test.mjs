@@ -40,10 +40,10 @@ function repo(files) {
   };
   return { dir, commit };
 }
-function run(dir, BASE_SHA, HEAD_SHA) {
+function run(dir, BASE_SHA, HEAD_SHA, SINCE = '') {
   const out = join(dir, 'github-output');
   writeFileSync(out, '');
-  execFileSync('bash', ['-c', script], { cwd: dir, encoding: 'utf8', env: { ...process.env, BASE_SHA, HEAD_SHA, GITHUB_OUTPUT: out, RUNNER_TEMP: dir } });
+  execFileSync('bash', ['-c', script], { cwd: dir, encoding: 'utf8', stdio: 'pipe', env: { ...process.env, BASE_SHA, HEAD_SHA, SINCE, GITHUB_OUTPUT: out, RUNNER_TEMP: dir } });
   const read = (f) => readFileSync(join(dir, f), 'utf8');
   return { diff: read('.ai-review.diff'), skipped: read('.ai-review.skipped.diff'), rules: read('.ai-review.rules'), output: read('github-output') };
 }
@@ -158,4 +158,20 @@ test('a diff under 40,000 bytes stays one file', () => {
   const { output } = run(dir, base, head);
   assert.match(output, /^parts=1\nmore=\nmodel=claude-opus-5-5\neffort=xhigh$/m);
   assert.ok(!existsSync(join(dir, '.ai-review.diff.2')));
+});
+
+test('a later push is diffed from the commit the previous review read whole, and only from an earlier commit of the head', () => {
+  const { dir, commit } = repo();
+  const base = commit({ 'a.js': 'a = 0;\n', 'b.js': 'b = 0;\n' }, 'base');
+  git(dir, 'switch', '-q', '-c', 'other');
+  const elsewhere = commit({ 'c.js': 'c = 1;\n' }, 'not in the pull request');
+  git(dir, 'switch', '-q', 'main');
+  git(dir, 'switch', '-q', '-c', 'pr');
+  const reviewed = commit({ 'a.js': 'a = 1;\n' }, 'reviewed whole');
+  const head = commit({ 'b.js': 'b = 1;\n' }, 'the fix');
+  const { diff } = run(dir, base, head, reviewed);
+  assert.match(diff, /^diff --git a\/b\.js b\/b\.js$/m);
+  assert.doesNotMatch(diff, /a\.js/);
+  assert.match(run(dir, base, head).diff, /^diff --git a\/a\.js b\/a\.js$/m);
+  for (const since of [elsewhere, head.slice(0, 7), 'x'.repeat(40)]) assert.throws(() => run(dir, base, head, since), /not an earlier commit/);
 });
