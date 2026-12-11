@@ -130,3 +130,8 @@ test('a ruling older than the previous review result does not drop its findings'
   await run([claudeComment(OLD, 'findings', WHOLE, '2026-10-20T12:00:00Z'), ruling(OLD)]);  // a re-run after the ruling
   assert.deepEqual(outputs, { since: OLD, previous: '1. [P1] a.js:1 — bug' });
 });
+
+test('a posted review the scrub redacted is not narrowed from: it may have lost finding lines', async () => {
+  await run([claudeComment(OLD, 'findings', 'VERDICT: FINDINGS\n1. [P1] lib/pem.js:12 — x — y → z — [redacted]\nNot reviewed: none')]);
+  assert.deepEqual(outputs, {});
+});

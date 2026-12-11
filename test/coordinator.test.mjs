@@ -722,10 +722,12 @@ test('the token, and anything shaped like one, never reaches the comment', async
 // change at its line: the extraction carries over every other one it does not repeat.
 const SINCE = 'b'.repeat(40);
 const hunkAt = (file, from, n) => [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -${from},${n} +${from},${n + 1} @@`, ...Array(n).fill(' x'), '+y'].join('\n') + '\n';
-async function narrowed(answer, diff, previous = '1. [P1] a.js:9 — x — y → z — w (anchor: moved from line 7)', checkout = {}) {
+async function narrowed(answer, diff, previous = '1. [P1] a.js:9 — x — y → z — w (anchor: moved from line 7)', checkout = {}, readAll = false) {
   const files = { '.ai-review.diff': diff, ...checkout };
   const lines = diff.split('\n').length - 1;
-  return verdict([gateInit(), read('t1', '/w/.ai-review.diff'), result('t1', numbered(1, lines)), { type: 'assistant', message: { model: GATE, content: [{ type: 'text', text: '…' }] } }, done(answer)], { files, since: SINCE, previous });
+  // readAll: the session also read every other file it was given, whole
+  const more = readAll ? Object.entries(checkout).flatMap(([f, s], k) => [read(`r${k}`, `/w/${f}`), result(`r${k}`, numbered(1, s.split('\n').length - 1))]) : [];
+  return verdict([gateInit(), read('t1', '/w/.ai-review.diff'), result('t1', numbered(1, lines)), ...more, { type: 'assistant', message: { model: GATE, content: [{ type: 'text', text: '…' }] } }, done(answer)], { files, since: SINCE, previous });
 }
 
 test('a narrowed review that does not repeat a previous finding no change touched → it is carried over', async () => {
@@ -774,7 +776,7 @@ test('a hunk in the next part of the diff still counts for the file the part con
 });
 
 test('a hunk only in the skipped diff (a clipped file\'s tail) still counts', async () => {
-  const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('b.js', 1, 8), undefined, { '.ai-review.skipped.diff': hunkAt('a.js', 5, 8) });
+  const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('b.js', 1, 8), undefined, { '.ai-review.skipped.diff': hunkAt('a.js', 5, 8) }, true);
   assert.equal(r.verdict, 'clean');
 });
 
@@ -833,5 +835,19 @@ test('a finding repeated from the scrubbed comment it was shown in is not carrie
   for (const [shown, kept] of [['&lt;!-- x', '<!-- x'], ['@\u200bInjectable x', '@Injectable x']]) {
     const r = await narrowed(`VERDICT: FINDINGS\n1. [P1] a.js:9 — ${shown} — y → z — w\nNot reviewed: none`, hunkAt('b.js', 1, 8), `1. [P1] a.js:9 — ${kept} — y → z — w`);
     assert.equal(findingLines(r.text).length, 1, shown);
+  }
+});
+
+test('a hunk only in the skipped diff clears no finding when the session did not read it', async () => {
+  const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('b.js', 1, 8), '1. [P1] a.js:9 — x — y → z — w', { '.ai-review.skipped.diff': hunkAt('a.js', 5, 8) });
+  assert.match(r.text, /^1\. \[P1\] a\.js:9 — x — y → z — w \(carried over/m);
+});
+
+test('one repeated finding stands for one previous finding of the same words, the one at its line first', async () => {
+  const previous = '1. [P1] a.js:9 — x — y → z — w\n2. [P1] a.js:29 — x — y → z — w';
+  for (const [said, other] of [['9', '29'], ['29', '9']]) {
+    const r = await narrowed(`VERDICT: FINDINGS\n1. [P1] a.js:${said} — x — y → z — w\nNot reviewed: none`, hunkAt('b.js', 1, 8), previous);
+    assert.equal(findingLines(r.text).length, 2, said);
+    assert.match(r.text, new RegExp(`^2\\. \\[P1\\] a\\.js:${other} — x — y → z — w \\(carried over`, 'm'), said);
   }
 });
