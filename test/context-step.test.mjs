@@ -31,7 +31,7 @@ const ruling = (sha, login = 'o', body = 'Rejected: a.js:1 is fine', created_at 
 const PR = '===== The pull request =====\nTitle: Add X\nBranch: feat into main\n\nWhy: because.\n\nCommits:\nabc1234 Add X\nbody line';
 
 let outputs; // the step's outputs in the last run
-async function run(comments, { ancestor = true, body = 'Why: because.' } = {}) {
+async function run(comments, { ancestor = true, body = 'Why: because.', merged = false } = {}) {
   const files = {}, removed = [];
   outputs = {};
   const core = { setOutput: (k, v) => { outputs[k] = v; } };
@@ -39,7 +39,7 @@ async function run(comments, { ancestor = true, body = 'Why: because.' } = {}) {
   const context = { repo: { owner: 'o', repo: 'r' }, payload: { pull_request: { number: 1, title: 'Add X', body, head: { ref: 'feat' }, base: { ref: 'main' } } } };
   const exec = {
     exec: async (cmd, args) => { assert.deepEqual([cmd, args], ['git', ['merge-base', '--is-ancestor', OLD, HEAD]]); return ancestor ? 0 : 1; },
-    getExecOutput: async (cmd, args) => ({ stdout: args[0] === 'log' ? (assert.deepEqual(args, ['log', '--no-merges', '--format=%h %s%n%b', `${BASE}..${HEAD}`]), 'abc1234 Add X\nbody line\n\n') : `${cmd} ${args.join(' ')}\n` }),
+    getExecOutput: async (cmd, args) => ({ stdout: args[0] === 'merge-base' ? `${merged && args[2] === HEAD ? 'd'.repeat(40) : BASE}\n` : args[0] === 'log' ? (assert.deepEqual(args, ['log', '--no-merges', '--format=%h %s%n%b', `${BASE}..${HEAD}`]), 'abc1234 Add X\nbody line\n\n') : `${cmd} ${args.join(' ')}\n` }),
   };
   const require = (m) => {
     assert.equal(m, 'fs');
@@ -112,4 +112,10 @@ test('a narrowed review gets the previous findings to carry over, unless the own
   assert.deepEqual(outputs, { since: OLD, previous: '1. [P1] a.js:1 — bug' });
   await run([claudeComment(OLD, 'findings', WHOLE), ruling(OLD)]);
   assert.deepEqual(outputs, { since: OLD });
+});
+
+test('a branch that merged its base since the reviewed commit brings back the whole diff', async () => {
+  const text = await run([claudeComment(OLD, 'findings', WHOLE)], { merged: true });
+  assert.deepEqual(outputs, {});
+  assert.match(text, /The changes since commit bbbbbbb, which that review saw =====\ngit --attr-source/);
 });

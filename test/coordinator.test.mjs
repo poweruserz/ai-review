@@ -364,7 +364,7 @@ test('every line of the diff must have been returned by a Read: the files of the
   // The top of the diff and its end, as one review of a large diff did: the file in between is named.
   const gap = await run([{}, numbered(1, 4)], [{ offset: 8, limit: 3 }, numbered(8, 10)]);
   assert.equal(gap.verdict, 'findings');
-  assert.equal(gap.text, 'VERDICT: FINDINGS\n1. [P1] b.js — not reviewed: the execution record shows no Read of 3 of the 10 lines of the diff, in these files — review them yourself before merging');
+  assert.equal(gap.text, 'VERDICT: FINDINGS\n1. [P1] b.js — not reviewed: the execution record shows no Read of 3 of the 10 lines of the diff, in these files — review them yourself before merging\nNot reviewed: none');
   // Pages that cover it together are a whole read, in any order, and so is a result that came as text blocks.
   assert.equal((await run([{ offset: 5 }, numbered(5, 11)], [{}, numbered(1, 4)])).verdict, 'clean');
   assert.equal((await run([{}, [{ type: 'text', text: numbered(1, 10) }]])).verdict, 'clean');
@@ -376,7 +376,7 @@ test('every line of the diff must have been returned by a Read: the files of the
   assert.equal((await run([{ limit: 4 }, plain])).verdict, 'findings');
   // A finding of the model's own stays, and the unread files follow it.
   const both = await verdict([gateInit(), read('t1', '/w/.ai-review.diff'), result('t1', numbered(1, 7)), answer(), done('VERDICT: FINDINGS\n1. [P1] a.js:9 — x — y → z — w\nNot reviewed: none')], { files });
-  assert.deepEqual(both.text.split('\n').map(l => l.split(' — ')[0]), ['VERDICT: FINDINGS', '1. [P1] a.js:9', '2. [P1] c.js']);
+  assert.deepEqual(both.text.split('\n').map(l => l.split(' — ')[0]), ['VERDICT: FINDINGS', '1. [P1] a.js:9', '2. [P1] c.js', 'Not reviewed: none']);
 });
 
 test('a diff in several parts is read only when every part is', async () => {
@@ -436,7 +436,7 @@ test('the Reads of a subagent count for the workspace check and not for the diff
   // Nor does a wrap-up make it one: the first run ended out of budget with that part read by the subagent alone.
   const cut = [gateInit(), ...own.slice(0, 2), agent('a1'), sub(read('s1', '/w/.ai-review.diff.2')), sub(result('s1', numbered(1, 2))), answer(), { type: 'result', subtype: 'error_max_budget_usd', is_error: true, modelUsage: { [GATE]: {} } }];
   const wrapped = await verdict([gateInit(), answer(), done('VERDICT: CLEAN\nNot reviewed: none')], { first: cut, files, parts: '2' });
-  assert.equal(wrapped.text, unread);
+  assert.equal(wrapped.text, `${unread}\nNot reviewed: none`);
   // A subagent's Read outside the workspace voids the verdict like one of the session's own, and so does its model.
   const out = await run(...own, agent('a1'), sub(read('s1', '/home/gha-review/runners/other/_work/other/other/config.php')), sub(result('s1', '1\tsecret')));
   assert.equal(out.reason, 'the review read a file outside the repository: see the workflow run');
@@ -566,7 +566,7 @@ test('a failed search-tool setup is named as the reason', async () => {
 test('files a wrap-up never read become a finding', async () => {
   const clean = await verdict([gateInit(), answer(), done('VERDICT: CLEAN\nNot reviewed: src/a.js, src/b.js')]);
   assert.equal(clean.verdict, 'findings');
-  assert.equal(clean.text, 'VERDICT: FINDINGS\n1. [P1] src/a.js, src/b.js — not reviewed: the review ran out of turns or budget before reading these — review them yourself before merging');
+  assert.equal(clean.text, 'VERDICT: FINDINGS\n1. [P1] src/a.js, src/b.js — not reviewed: the review ran out of turns or budget before reading these — review them yourself before merging\nNot reviewed: src/a.js, src/b.js');
   const more = await verdict([gateInit(), answer(), done('VERDICT: FINDINGS\n1. [P0] x.js:1 — a — b → c — d\nNot reviewed: y.js')]);
   assert.equal(more.verdict, 'findings');
   assert.match(more.text, /^VERDICT: FINDINGS\n1\. \[P0\] x\.js:1 .*\n2\. \[P1\] y\.js — not reviewed/);
@@ -591,11 +591,11 @@ test('a kept finding whose test field or quote names a file does not stand in fo
   const two = [gateInit(), answer(), done('Summary:\n- [P1] test/coordinator.test.mjs:311 — x — y → z — w\n- [P1] .github/workflows/review.yml:566 — q — r → s — t\n\nVERDICT: FINDINGS')];
   const kept = '1. [P1] .github/workflows/review.yml:566 — q — r → s — t — test/coordinator.test.mjs asserts it — `const x = test/coordinator.test.mjs`';
   const r = await verdict([gateInit(), answer(), done(`VERDICT: FINDINGS\n${kept}\nNot reviewed: none`)], { first: two });
-  assert.equal(r.text, `VERDICT: FINDINGS\n${kept} (anchor unverified: no such file)\n2. [P1] test/coordinator.test.mjs:311 — x — y → z — w`);
+  assert.equal(r.text, `VERDICT: FINDINGS\n${kept} (anchor unverified: no such file)\n2. [P1] test/coordinator.test.mjs:311 — x — y → z — w\nNot reviewed: none`);
   // Whole path segments: a kept finding in tests/test_auth.py does not stand for a dropped one in auth.py.
   const pair = [gateInit(), answer(), done('Summary:\n- [P1] auth.py:10 — x — y → z — w\n- [P1] tests/test_auth.py:5 — q — r → s — t\n\nVERDICT: FINDINGS')];
   const only = await verdict([gateInit(), answer(), done('VERDICT: FINDINGS\n1. [P1] tests/test_auth.py:5 — q — r → s — t\nNot reviewed: none')], { first: pair });
-  assert.equal(only.text, 'VERDICT: FINDINGS\n1. [P1] tests/test_auth.py:5 — q — r → s — t\n2. [P1] auth.py:10 — x — y → z — w');
+  assert.equal(only.text, 'VERDICT: FINDINGS\n1. [P1] tests/test_auth.py:5 — q — r → s — t\n2. [P1] auth.py:10 — x — y → z — w\nNot reviewed: none');
 });
 
 test('a resumed answer cannot drop the findings of the first one: they are carried over', async () => {
@@ -603,18 +603,18 @@ test('a resumed answer cannot drop the findings of the first one: they are carri
   // CLEAN after findings → the findings, as they were.
   const clean = await verdict([gateInit(), answer(), done('VERDICT: CLEAN\nNot reviewed: none')], { first: two });
   assert.equal(clean.verdict, 'findings');
-  assert.equal(clean.text, 'VERDICT: FINDINGS\n1. [P1] a.js:1 — x — y → z — w\n2. [P0] src/b.js:2 — y — z → w — v');
+  assert.equal(clean.text, 'VERDICT: FINDINGS\n1. [P1] a.js:1 — x — y → z — w\n2. [P0] src/b.js:2 — y — z → w — v\nNot reviewed: none');
   // One kept (by file, however the path is written), one replaced → the replaced one is carried over.
   const swapped = await verdict([gateInit(), answer(), done('VERDICT: FINDINGS\n1. [P1] lib/a.js:1 — x — y → z — w\n2. [P1] c.js:3 — q — r → s — t\nNot reviewed: none')], { first: two });
   assert.equal(swapped.verdict, 'findings');
-  assert.equal(swapped.text, 'VERDICT: FINDINGS\n1. [P1] lib/a.js:1 — x — y → z — w\n2. [P1] c.js:3 — q — r → s — t\n3. [P0] src/b.js:2 — y — z → w — v');
+  assert.equal(swapped.text, 'VERDICT: FINDINGS\n1. [P1] lib/a.js:1 — x — y → z — w\n2. [P1] c.js:3 — q — r → s — t\n3. [P0] src/b.js:2 — y — z → w — v\nNot reviewed: none');
   // Both kept → nothing added; unread files still come after.
   const both = await verdict([gateInit(), answer(), done('VERDICT: FINDINGS\n1. [P1] a.js:1 — x — y → z — w\n2. [P0] src/b.js:2 — y — z → w — v\nNot reviewed: d.js')], { first: two });
-  assert.equal(both.text, 'VERDICT: FINDINGS\n1. [P1] a.js:1 — x — y → z — w\n2. [P0] src/b.js:2 — y — z → w — v\n3. [P1] d.js — not reviewed: the review ran out of turns or budget before reading these — review them yourself before merging');
+  assert.equal(both.text, 'VERDICT: FINDINGS\n1. [P1] a.js:1 — x — y → z — w\n2. [P0] src/b.js:2 — y — z → w — v\n3. [P1] d.js — not reviewed: the review ran out of turns or budget before reading these — review them yourself before merging\nNot reviewed: d.js');
   // A severity in prose without a file is carried over too, rather than matched loosely.
   const prose = [gateInit(), answer(), done('There is a [P1] bug in the alerts.\n\nVERDICT: FINDINGS')];
   const loose = await verdict([gateInit(), answer(), done('VERDICT: FINDINGS\n1. [P1] debug.js:1 — x — y → z — w\nNot reviewed: none')], { first: prose });
-  assert.equal(loose.text, 'VERDICT: FINDINGS\n1. [P1] debug.js:1 — x — y → z — w\n2. [P1] bug in the alerts.');
+  assert.equal(loose.text, 'VERDICT: FINDINGS\n1. [P1] debug.js:1 — x — y → z — w\n2. [P1] bug in the alerts.\nNot reviewed: none');
   // FINDINGS without one finding line leaves nothing to carry, so a resumed CLEAN gives no verdict.
   const bare = [gateInit(), answer(), done('VERDICT: FINDINGS\n1. (P1) a.js:1 — x')];
   const laundered = await verdict([gateInit(), answer(), done('VERDICT: CLEAN\nNot reviewed: none')], { first: bare });
@@ -731,7 +731,7 @@ async function narrowed(answer, diff, previous = '1. [P1] a.js:9 — x — y →
 test('a narrowed review that does not repeat a previous finding no change touched → it is carried over', async () => {
   const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('b.js', 1, 8));
   assert.equal(r.verdict, 'findings');
-  assert.equal(r.text, 'VERDICT: FINDINGS\n1. [P1] a.js:9 — x — y → z — w (carried over from the review of bbbbbbb: no change since touches this line)');
+  assert.equal(r.text, 'VERDICT: FINDINGS\n1. [P1] a.js:9 — x — y → z — w (carried over from the review of bbbbbbb: no change since touches this line)\nNot reviewed: none');
   const other = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('a.js', 20, 8));  // the same file, far from line 9
   assert.equal(other.verdict, 'findings');
 });
@@ -751,5 +751,24 @@ test('a review that is not narrowed carries over no previous finding', async () 
 test('a carried-over finding moves with its quote to where the line is now', async () => {
   const src = `${Array(10).fill('ok();').join('\n')}\nbad();\n`;  // two lines were added above line 9 since
   const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('b.js', 1, 8), '1. [P1] a.js:9 — x — y → z — `bad();`', { 'a.js': src });
-  assert.equal(r.text, 'VERDICT: FINDINGS\n1. [P1] a.js:11 — x — y → z — `bad();` (anchor: moved from line 9) (carried over from the review of bbbbbbb: no change since touches this line)');
+  assert.equal(r.text, 'VERDICT: FINDINGS\n1. [P1] a.js:11 — x — y → z — `bad();` (anchor: moved from line 9) (carried over from the review of bbbbbbb: no change since touches this line)\nNot reviewed: none');
+});
+
+test('a hunk covers its old lines only: the line just after it is not touched', async () => {
+  // @@ -1,8 covers old lines 1-8; the previous finding is on line 9
+  assert.equal((await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('a.js', 1, 8))).verdict, 'findings');
+});
+
+test('a finding in a file the changes since renamed is matched by its old path', async () => {
+  const renamed = ['diff --git a/old.js b/new.js', 'similarity index 80%', 'rename from old.js', 'rename to new.js', '--- a/old.js', '+++ b/new.js',
+    '@@ -1,5 +1,5 @@', ' x', ' x', '-bad();', '+fixed();', ' x', ' x'].join('\n') + '\n';
+  assert.equal((await narrowed('VERDICT: CLEAN\nNot reviewed: none', renamed, '1. [P1] old.js:3 — x — y → z — `bad();`')).verdict, 'clean');
+});
+
+test('a hunk in the next part of the diff still counts for the file the part continues', async () => {
+  const files = { '.ai-review.diff': hunkAt('a.js', 30, 8), '.ai-review.diff.2': `… the diff of this file continues from the previous part\n${hunkAt('a.js', 5, 8).split('\n').slice(3).join('\n')}` };
+  const [one, two] = Object.values(files).map(f => f.split('\n').length - 1);
+  const r = await verdict([gateInit(), read('t1', '/w/.ai-review.diff'), result('t1', numbered(1, one)), read('t2', '/w/.ai-review.diff.2'), result('t2', numbered(1, two)), answer(), done('VERDICT: CLEAN\nNot reviewed: none')],
+    { files, parts: '2', since: SINCE, previous: '1. [P1] a.js:9 — x — y → z — w' });
+  assert.equal(r.verdict, 'clean');
 });

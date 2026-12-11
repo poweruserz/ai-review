@@ -174,4 +174,12 @@ test('a later push is diffed from the commit the previous review read whole, and
   assert.doesNotMatch(diff, /a\.js/);
   assert.match(run(dir, base, head).diff, /^diff --git a\/a\.js b\/a\.js$/m);
   for (const since of [elsewhere, head.slice(0, 7), 'x'.repeat(40)]) assert.throws(() => run(dir, base, head, since), /not an earlier commit/);
+  // A merge of the base since can drop the base's changes without a hunk of its own: never narrowed.
+  git(dir, 'switch', '-q', 'main');
+  const fix = commit({ 'a.js': 'a = 2;\n' }, 'a fix on main');
+  git(dir, 'switch', '-q', 'pr');
+  git(dir, 'merge', '-q', '-s', 'ours', '-m', 'merge main', 'main');
+  const merged = git(dir, 'rev-parse', 'HEAD').trim();
+  assert.throws(() => run(dir, fix, merged, reviewed), /merged its base/);
+  assert.match(run(dir, fix, merged).diff, /^diff --git a\/a\.js b\/a\.js$/m);
 });

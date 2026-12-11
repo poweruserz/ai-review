@@ -138,7 +138,10 @@ jobs:
               parts.push(`===== The previous Claude review, of commit ${g[1].slice(0, 7)} (${ancestor ? 'an earlier commit of this pull request' : 'not an ancestor of this head: the branch was rewritten since'}) =====\n${text}`);
               // Only a review that read its whole diff covers it: a "Not reviewed" line naming files, or a finding the
               // extraction carried for unread lines, brings back the whole diff, and so does a rewritten branch.
-              narrow = ancestor && /^Not reviewed: none$/im.test(text) && !/ — not reviewed: /.test(text);
+              // A merge of the base since can drop the base's changes with no hunk of its own in the diff since.
+              const fork = async (c) => { try { return (await git('merge-base', base, c)).trim(); } catch { return ''; } };
+              const sameBase = ancestor && (await fork(g[1])) === (await fork(head));
+              narrow = sameBase && /^Not reviewed: none$/im.test(text) && !/ — not reviewed: /.test(text);
               if (narrow) {
                 core.setOutput('since', g[1]);
                 // Its findings, for the extraction to carry over any the narrowed review drops with no change at its
@@ -187,6 +190,7 @@ jobs:
           from=(--merge-base "$BASE_SHA")
           if [ -n "${SINCE:-}" ]; then
             [[ "$SINCE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$SINCE" "$HEAD_SHA" || { echo "since $SINCE is not an earlier commit of $HEAD_SHA" >&2; exit 1; }
+            [ "$(git merge-base "$BASE_SHA" "$SINCE")" = "$(git merge-base "$BASE_SHA" "$HEAD_SHA")" ] || { echo "$HEAD_SHA merged its base since $SINCE" >&2; exit 1; }
             from=("$SINCE")
           fi
           gdiff() { git --attr-source="$BASE_SHA" diff "${from[@]}" "$HEAD_SHA" "$@"; }
@@ -745,14 +749,19 @@ jobs:
                 // out: each one it does not repeat (the same words after path:line) is carried over, unless a hunk of
                 // the diff since covers its line. A finding with no line is carried whenever it is not repeated.
                 if (process.env.SINCE && process.env.PREVIOUS) {
+                  // Keyed by the old path (a finding names the file as it was), across parts (a part may continue a
+                  // file); a hunk @@ -a,n covers old lines a to a+n-1. Only header lines name a file: "--- " can be content.
                   const hunks = new Map();
+                  let file = '', header = false;
                   for (const part of parts) {
-                    let file = '', src = [];
+                    let src = [];
                     try { src = fs.readFileSync(part, 'utf8').split('\n'); } catch {}
                     for (const l of src) {
-                      file = /^diff --git .*? "?b\/(.*?)"?$/.exec(l)?.[1] ?? file;
+                      if (l.startsWith('diff --git ')) [file, header] = ['', true];
+                      else if (header && l.startsWith('--- ')) file = /^--- "?a\/(.*?)"?$/.exec(l)?.[1] ?? '';
                       const h = /^@@ -(\d+)(?:,(\d+))? \+/.exec(l);
-                      if (h && file) hunks.set(file, [...(hunks.get(file) ?? []), [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1)]]);
+                      if (h) header = false;
+                      if (h && file) hunks.set(file, [...(hunks.get(file) ?? []), [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1) - 1]]);
                     }
                   }
                   const words = (l) => l.replace(/^(\d+\. )?\[P[01]\] \S+ /, '').replace(/( \((anchor|carried over)[^()]*\))+$/, '');
@@ -768,7 +777,7 @@ jobs:
                 }
                 if (carried.length) {
                   verdict = 'findings';
-                  text = ['VERDICT: FINDINGS', ...anchored, ...carried.map((l, i) => `${rest.length + i + 1}. ${l}`)].join('\n');
+                  text = ['VERDICT: FINDINGS', ...anchored, ...carried.map((l, i) => `${rest.length + i + 1}. ${l}`), ...marks].join('\n');
                 }
               }
               if (reason && cause) reason = `${reason}; ${cause}`;
