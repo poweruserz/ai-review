@@ -88,7 +88,7 @@ const WHOLE = 'VERDICT: FINDINGS\n1. [P1] a.js:1 — bug\nNot reviewed: none';
 
 test('a later push whose previous review read its whole diff is reviewed from that review\'s commit', async () => {
   const text = await run([claudeComment(OLD, 'findings', WHOLE)]);
-  assert.deepEqual(outputs, { since: OLD });
+  assert.deepEqual(outputs, { since: OLD, previous: '1. [P1] a.js:1 — bug' });
   assert.match(text, /=====\nVERDICT: FINDINGS\n1\. \[P1\] a\.js:1 — bug\nNot reviewed: none\n\n===== The changes since commit bbbbbbb, which that review saw, are the diff under review: \.\/\.ai-review\.diff =====\n$/);
   assert.doesNotMatch(text, /git --attr-source/);
 });
@@ -105,4 +105,11 @@ test('a review that left files unread, or a rewritten branch, brings back the wh
     assert.doesNotMatch(text, /the diff under review/);
     if (ancestor) assert.match(text, /The changes since commit bbbbbbb, which that review saw =====\ngit --attr-source/);
   }
+});
+
+test('a narrowed review gets the previous findings to carry over, unless the owner ruled on that commit', async () => {
+  await run([claudeComment(OLD, 'findings', WHOLE), ruling(OLD, 'stranger')]);
+  assert.deepEqual(outputs, { since: OLD, previous: '1. [P1] a.js:1 — bug' });
+  await run([claudeComment(OLD, 'findings', WHOLE), ruling(OLD)]);
+  assert.deepEqual(outputs, { since: OLD });
 });

@@ -139,7 +139,13 @@ jobs:
               // Only a review that read its whole diff covers it: a "Not reviewed" line naming files, or a finding the
               // extraction carried for unread lines, brings back the whole diff, and so does a rewritten branch.
               narrow = ancestor && /^Not reviewed: none$/im.test(text) && !/ — not reviewed: /.test(text);
-              if (narrow) core.setOutput('since', g[1]);
+              if (narrow) {
+                core.setOutput('since', g[1]);
+                // Its findings, for the extraction to carry over any the narrowed review drops with no change at its
+                // line; none when the owner ruled on that commit, since the ruling rejected them.
+                if (!comments.some(c => c.user.login === owner && c.body.startsWith(`<!-- ai-review:ruled sha=${g[1]} `)))
+                  core.setOutput('previous', text.split('\n').filter(l => /^\d+\. \[P[01]\] /.test(l)).join('\n'));
+              }
               else if (ancestor) since = { sha: g[1], diff: await git(`--attr-source=${base}`, 'diff', g[1], head) };
             }
             // Only the owner's rulings: anyone can comment on a public repository. Newest first, within a budget.
@@ -568,9 +574,9 @@ jobs:
             followed by the changed files you did not get to, or "none".
 
       - name: Extract the verdict
-        id: result
         if: ${{ !cancelled() }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        id: result # below `uses`, so it stays within the 12 lines above `script` that the tests look in
         env:
           EXECUTION_FILE: ${{ steps.wrapup.outputs.execution_file || steps.claude.outputs.execution_file }}
           FIRST_FILE: ${{ steps.wrapup.outputs.execution_file && format('{0}/claude-execution-first.json', runner.temp) || '' }}
@@ -578,6 +584,8 @@ jobs:
           SEARCH_OUTCOME: ${{ steps.search.outcome }}
           DIFF_PARTS: ${{ steps.diff.outputs.parts }}
           MODEL: ${{ steps.diff.outputs.model }}
+          SINCE: ${{ steps.context.outputs.since }}
+          PREVIOUS: ${{ steps.context.outputs.previous }}
         with:
           script: |
             const fs = require('fs');
@@ -733,6 +741,31 @@ jobs:
                 const names = [...unreadFiles];
                 if (diffUnread && diffMissing >= diffLines) carried.push('[P1] .ai-review.diff — not reviewed: the execution record shows no successful Read of the diff — review the pull request yourself before merging');
                 else if (diffUnread) carried.push(`[P1] ${names.slice(0, 30).join(', ') || '.ai-review.diff'}${names.length > 30 ? ` and ${names.length - 30} more` : ''} — not reviewed: the execution record shows no Read of ${diffMissing} of the ${diffLines} lines of the diff, in these files — review them yourself before merging`);
+                // A narrowed review (README, "only the changes since") must not lose a previous finding by leaving it
+                // out: each one it does not repeat (the same words after path:line) is carried over, unless a hunk of
+                // the diff since covers its line. A finding with no line is carried whenever it is not repeated.
+                if (process.env.SINCE && process.env.PREVIOUS) {
+                  const hunks = new Map();
+                  for (const part of parts) {
+                    let file = '', src = [];
+                    try { src = fs.readFileSync(part, 'utf8').split('\n'); } catch {}
+                    for (const l of src) {
+                      file = /^diff --git .*? "?b\/(.*?)"?$/.exec(l)?.[1] ?? file;
+                      const h = /^@@ -(\d+)(?:,(\d+))? \+/.exec(l);
+                      if (h && file) hunks.set(file, [...(hunks.get(file) ?? []), [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1)]]);
+                    }
+                  }
+                  const words = (l) => l.replace(/^(\d+\. )?\[P[01]\] \S+ /, '').replace(/( \((anchor|carried over)[^()]*\))+$/, '');
+                  const said = new Set(rest.map(words));
+                  for (const l of process.env.PREVIOUS.split('\n')) {
+                    const m = /^\d+\. (\[P[01]\] (\S+?)(?::(\d+))? .*?)( \((anchor|carried over)[^()]*\))*$/.exec(l);
+                    if (!m || said.has(words(l))) continue;
+                    const [, finding, path, line] = m;
+                    if (line && (hunks.get(path) ?? []).some(([a, b]) => Number(line) >= a && Number(line) <= b)) continue;
+                    // its line is the one at that commit: the quote moves it to where the line is now
+                    carried.push(`${anchor(`0. ${finding}`).slice(3)} (carried over from the review of ${process.env.SINCE.slice(0, 7)}: no change since touches this line)`);
+                  }
+                }
                 if (carried.length) {
                   verdict = 'findings';
                   text = ['VERDICT: FINDINGS', ...anchored, ...carried.map((l, i) => `${rest.length + i + 1}. ${l}`)].join('\n');

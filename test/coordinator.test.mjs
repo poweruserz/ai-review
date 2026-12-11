@@ -296,9 +296,9 @@ const GATE = 'claude-opus-5-5';
 const answer = (model = GATE) => ({ type: 'assistant', message: { model, content: [{ type: 'text', text: '…' }] } });
 const done = (text, models = [GATE]) => ({ type: 'result', subtype: 'success', is_error: false, result: text, modelUsage: Object.fromEntries(models.map(m => [m, {}])) });
 const gateInit = (servers = [{ name: 'search', status: 'connected' }]) => ({ type: 'system', subtype: 'init', model: GATE, mcp_servers: servers });
-async function verdict(messages, { token = 'true', first, files = {}, parts = '' } = {}) {
+async function verdict(messages, { token = 'true', first, files = {}, parts = '', since = '', previous = '' } = {}) {
   const out = {}, warnings = [], info = [];
-  Object.assign(process.env, { HAS_TOKEN: token, MODEL: GATE, EXECUTION_FILE: 'last', FIRST_FILE: first ? 'first' : '', GITHUB_WORKSPACE: '/w', DIFF_PARTS: parts });
+  Object.assign(process.env, { HAS_TOKEN: token, MODEL: GATE, EXECUTION_FILE: 'last', FIRST_FILE: first ? 'first' : '', GITHUB_WORKSPACE: '/w', DIFF_PARTS: parts, SINCE: since, PREVIOUS: previous });
   // The execution files, plus the checkout the anchor check reads and the diff files the read check counts.
   const fs = {
     readFileSync: (f) => {
@@ -716,4 +716,40 @@ test('the token, and anything shaped like one, never reaches the comment', async
   assert.equal(r.verdict, 'findings');
   assert.ok(!r.text.includes('THE-REAL-TOKEN') && !r.text.includes('sk-ant-') && !r.text.includes('ghs_'), r.text);
   assert.equal(r.text.match(/\[redacted\]/g).length, 3);
+});
+
+// A narrowed review (only the changes since the previous review's commit) drops a previous finding only by a
+// change at its line: the extraction carries over every other one it does not repeat.
+const SINCE = 'b'.repeat(40);
+const hunkAt = (file, from, n) => [`diff --git a/${file} b/${file}`, `--- a/${file}`, `+++ b/${file}`, `@@ -${from},${n} +${from},${n + 1} @@`, ...Array(n).fill(' x'), '+y'].join('\n') + '\n';
+async function narrowed(answer, diff, previous = '1. [P1] a.js:9 — x — y → z — w (anchor: moved from line 7)', checkout = {}) {
+  const files = { '.ai-review.diff': diff, ...checkout };
+  const lines = diff.split('\n').length - 1;
+  return verdict([gateInit(), read('t1', '/w/.ai-review.diff'), result('t1', numbered(1, lines)), { type: 'assistant', message: { model: GATE, content: [{ type: 'text', text: '…' }] } }, done(answer)], { files, since: SINCE, previous });
+}
+
+test('a narrowed review that does not repeat a previous finding no change touched → it is carried over', async () => {
+  const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('b.js', 1, 8));
+  assert.equal(r.verdict, 'findings');
+  assert.equal(r.text, 'VERDICT: FINDINGS\n1. [P1] a.js:9 — x — y → z — w (carried over from the review of bbbbbbb: no change since touches this line)');
+  const other = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('a.js', 20, 8));  // the same file, far from line 9
+  assert.equal(other.verdict, 'findings');
+});
+
+test('a narrowed review drops a previous finding when a change touches its line, and keeps one it repeats only once', async () => {
+  assert.equal((await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('a.js', 5, 8))).verdict, 'clean');
+  const repeated = await narrowed('VERDICT: FINDINGS\n1. [P1] a.js:12 — x — y → z — w\nNot reviewed: none', hunkAt('b.js', 1, 8));
+  assert.equal(repeated.text, 'VERDICT: FINDINGS\n1. [P1] a.js:12 — x — y → z — w\nNot reviewed: none');
+});
+
+test('a review that is not narrowed carries over no previous finding', async () => {
+  const files = { '.ai-review.diff': hunkAt('b.js', 1, 8) };
+  const r = await verdict([gateInit(), read('t1', '/w/.ai-review.diff'), result('t1', numbered(1, 13)), answer(), done('VERDICT: CLEAN\nNot reviewed: none')], { files, previous: '1. [P1] a.js:9 — x — y → z — w' });
+  assert.equal(r.verdict, 'clean');
+});
+
+test('a carried-over finding moves with its quote to where the line is now', async () => {
+  const src = `${Array(10).fill('ok();').join('\n')}\nbad();\n`;  // two lines were added above line 9 since
+  const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('b.js', 1, 8), '1. [P1] a.js:9 — x — y → z — `bad();`', { 'a.js': src });
+  assert.equal(r.text, 'VERDICT: FINDINGS\n1. [P1] a.js:11 — x — y → z — `bad();` (anchor: moved from line 9) (carried over from the review of bbbbbbb: no change since touches this line)');
 });
