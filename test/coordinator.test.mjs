@@ -893,3 +893,9 @@ test('the marker records the merge bases the reviewed diff was taken from, and o
   assert.equal((await posted('VERDICT: CLEAN', 'clean', '', { bases: two })).split('\n')[0], `<!-- ai-review:claude sha=${HEAD} verdict=clean bases=${two} -->`);
   assert.equal((await posted('VERDICT: CLEAN', 'clean', '', { bases: 'x -->' })).split('\n')[0], `<!-- ai-review:claude sha=${HEAD} verdict=clean -->`);
 });
+
+test('a finding inside an unread hunk is carried to its line after the hunk\'s own insertions above it', async () => {
+  const skipped = '===== The whole diff of each file clipped in ./.ai-review.diff =====\ndiff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -1,5 +1,7 @@\n l1\n+n1\n+n2\n l2\n l3\n l4\n l5\n';
+  const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('b.js', 1, 8), '1. [P1] a.js:4 — x — y → z — w', { '.ai-review.skipped.diff': skipped });
+  assert.match(r.text, /^1\. \[P1\] a\.js:6 — x — y → z — w \(carried over/m);
+});

@@ -788,7 +788,8 @@ jobs:
                       else if (header && l.startsWith('--- ')) file = /^--- "?a\/(.*?)"?\t?$/.exec(l)?.[1] ?? '';  // a tab after a path with a space
                       else if (header && l.startsWith('rename from ')) from = l.slice('rename from '.length);
                       else if (header && l.startsWith('rename to ') && from) renames.set(from, l.slice('rename to '.length));
-                      // [first old line, last old line, lines added minus lines removed, read, clipped]
+                      // [first old line, last old line, lines added minus lines removed, read, clipped,
+                      //  { old line walked to, its shift so far, each old line's shift within the hunk }]
                       const h = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l);
                       if (hunk && !seen && l.startsWith('… clipped: ')) [hunk[3], hunk[4]] = [false, true];  // its tail is not here
                       if (h || (l.startsWith('diff --git ') && !again) || l.startsWith('===== ')) hunk = null;
@@ -796,12 +797,18 @@ jobs:
                       // a clipped file's first hunks are in a part and again in the skipped diff: once each, but the one
                       // the clip cut is judged on its whole copy
                       const known = h && file && (hunks.get(file) ?? []).find(([a]) => a === Number(h[1]));
-                      if (known && known[4]) [hunk, known[3], known[4]] = [known, true, false];
+                      const walk = (a) => ({ old: a, delta: 0, at: new Map() });
+                      if (known && known[4]) [hunk, known[3], known[4], known[5]] = [known, true, false, walk(known[0])];
                       else if (h && file && !known) {
-                        hunk = [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1) - 1, Number(h[3] ?? 1) - Number(h[2] ?? 1), true, false];
+                        hunk = [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1) - 1, Number(h[3] ?? 1) - Number(h[2] ?? 1), true, false, walk(Number(h[1]))];
                         hunks.set(file, [...(hunks.get(file) ?? []), hunk]);
                       }
                       if (hunk && seen && !seen.has(i + 1)) hunk[3] = false;
+                      if (hunk && !h && /^[ +-]/.test(l)) {  // a hunk line: where each old line now is
+                        const w = hunk[5];
+                        if (l[0] === '+') w.delta++;
+                        else { w.at.set(w.old, w.delta); w.old++; if (l[0] === '-') w.delta--; }
+                      }
                     });
                   }
                   // its file and its words, without the line: one finding repeated stands for no other file's
@@ -824,7 +831,8 @@ jobs:
                     const touched = Boolean(line) && spans.some(([a, b, , read]) => read && Number(line) >= a && Number(line) <= b);
                     // its line counts lines at that commit: the hunks above it move it to the head's, and the quote,
                     // when it is found, to where the line is now
-                    const at = Number(line) + spans.filter(([, b]) => b < Number(line)).reduce((s, [, , d]) => s + d, 0);
+                    const at = Number(line) + spans.filter(([, b]) => b < Number(line)).reduce((s, [, , d]) => s + d, 0)
+                      + (spans.find(([a, b]) => Number(line) >= a && Number(line) <= b)?.[5].at.get(Number(line)) ?? 0);
                     const named = finding.replace(`] ${path}${line ? `:${line}` : ''} — `, `] ${renames.get(path) ?? path}${line ? `:${at}` : ''} — `);
                     left.push({ key: words(named), line: line && String(at), named, touched });
                   }
