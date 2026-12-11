@@ -784,3 +784,12 @@ test('a repeated finding stands only for the previous one in its own file', asyn
   assert.match(r.text, /^2\. \[P1\] b\.js:9 — x — y → z — w \(carried over/m);
   assert.doesNotMatch(r.text, /^\d+\. \[P1\] a\.js:9 .*carried over/m);
 });
+
+test('a finding in a file renamed since follows it to its new name', async () => {
+  const moved = 'diff --git a/old.js b/new.js\nsimilarity index 100%\nrename from old.js\nrename to new.js\n';
+  const was = '1. [P1] old.js:3 — x — y → z — `bad();`', checkout = { 'new.js': 'a\nb\nbad();\n' };
+  const repeated = await narrowed('VERDICT: FINDINGS\n1. [P1] new.js:3 — x — y → z — `bad();`\nNot reviewed: none', moved, was, checkout);
+  assert.equal(repeated.text, 'VERDICT: FINDINGS\n1. [P1] new.js:3 — x — y → z — `bad();`\nNot reviewed: none');
+  const dropped = await narrowed('VERDICT: CLEAN\nNot reviewed: none', moved, was, checkout);
+  assert.equal(dropped.text, 'VERDICT: FINDINGS\n1. [P1] new.js:3 — x — y → z — `bad();` (carried over from the review of bbbbbbb: no change since touches this line)\nNot reviewed: none');
+});

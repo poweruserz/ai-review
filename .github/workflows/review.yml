@@ -755,8 +755,9 @@ jobs:
                   // Keyed by the old path (a finding names the file as it was), across parts (a part that continues a
                   // file repeats only its diff --git line), and in the skipped diff (a clipped file's tail is only
                   // there); a hunk @@ -a,n covers old lines a to a+n-1. Only header lines name a file: "--- " can be content.
-                  const hunks = new Map();
-                  let file = '', header = false, more = false;
+                  // A rename (git finds them by default) maps the old path to the new one, which the carried line names.
+                  const hunks = new Map(), renames = new Map();
+                  let file = '', header = false, more = false, from = '';
                   for (const part of [...parts, '.ai-review.skipped.diff']) {
                     let src = [];
                     try { src = fs.readFileSync(part, 'utf8').split('\n'); } catch {}
@@ -765,6 +766,8 @@ jobs:
                       more = l === '… the diff of this file continues from the previous part';
                       if (l.startsWith('diff --git ') && !again) [file, header] = ['', true];
                       else if (header && l.startsWith('--- ')) file = /^--- "?a\/(.*?)"?$/.exec(l)?.[1] ?? '';
+                      else if (header && l.startsWith('rename from ')) from = l.slice('rename from '.length);
+                      else if (header && l.startsWith('rename to ') && from) renames.set(from, l.slice('rename to '.length));
                       const h = /^@@ -(\d+)(?:,(\d+))? \+/.exec(l);
                       if (h) header = false;
                       if (h && file) hunks.set(file, [...(hunks.get(file) ?? []), [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1) - 1]]);
@@ -775,11 +778,13 @@ jobs:
                   const said = new Set(rest.map(words));
                   for (const l of process.env.PREVIOUS.split('\n')) {
                     const m = /^\d+\. (\[P[01]\] (\S+?)(?::(\d+))? .*?)( \((anchor|carried over)[^()]*\))*$/.exec(l);
-                    if (!m || said.has(words(l))) continue;
+                    if (!m) continue;
                     const [, finding, path, line] = m;
+                    const named = renames.has(path) ? finding.replace(`] ${path}`, `] ${renames.get(path)}`) : finding;
+                    if (said.has(words(named))) continue;
                     if (line && (hunks.get(path) ?? []).some(([a, b]) => Number(line) >= a && Number(line) <= b)) continue;
                     // its line is the one at that commit: the quote moves it to where the line is now
-                    carried.push(`${anchor(`0. ${finding}`).slice(3)} (carried over from the review of ${process.env.SINCE.slice(0, 7)}: no change since touches this line)`);
+                    carried.push(`${anchor(`0. ${named}`).slice(3)} (carried over from the review of ${process.env.SINCE.slice(0, 7)}: no change since touches this line)`);
                   }
                 }
                 if (carried.length) {
