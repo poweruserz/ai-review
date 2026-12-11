@@ -71,6 +71,7 @@ jobs:
       pull-requests: read
     outputs:
       verdict: ${{ steps.result.outputs.verdict }}
+      bases: ${{ steps.diff.outputs.bases }}
       text: ${{ steps.result.outputs.text }}
       reason: ${{ steps.result.outputs.reason }}
     env:
@@ -128,7 +129,7 @@ jobs:
             const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pr.number, per_page: 100 });
             let since, narrow = false;
             const claude = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith('<!-- ai-review:claude '));
-            const g = claude && /^<!-- ai-review:claude sha=([0-9a-f]{40}) verdict=(clean|findings) -->/.exec(claude.body);
+            const g = claude && /^<!-- ai-review:claude sha=([0-9a-f]{40}) verdict=(clean|findings)(?: bases=([0-9a-f]{40}(?:,[0-9a-f]{40})*))? -->/.exec(claude.body);
             // A review of this very head (a re-run) would only echo itself, and one that gave no verdict says nothing.
             if (g && g[1] !== head) {
               const lines = claude.body.split('\n');
@@ -140,12 +141,16 @@ jobs:
               // extraction carried for unread lines, brings back the whole diff, and so does a rewritten branch.
               // A merge of the base since can drop the base's changes with no hunk of its own in the diff since.
               // every merge base, sorted: a merge of an older side branch of the base adds one the newest hides
-              const fork = async (c) => { try { return (await git('merge-base', '--all', base, c)).trim().split(/\s+/).sort().join(' '); } catch { return ''; } };
-              const sameBase = ancestor && (await fork(g[1])) === (await fork(head));
+              const fork = async (c) => { try { return (await git('merge-base', '--all', base, c)).trim().split(/\s+/).sort().join(','); } catch { return ''; } };
+              // and the bases that review's own diff was taken from: a base that moved onto commits this branch holds
+              // shows changes no review saw, though its merge bases with both commits agree
+              const now = await fork(head);
+              const sameBase = ancestor && Boolean(g[3]) && g[3] === now && (await fork(g[1])) === now;
               // the posted text went through the scrub, whose PEM rule can swallow whole finding lines
               narrow = sameBase && /^Not reviewed: none$/im.test(text) && !/ — not reviewed: /.test(text) && !text.includes('[redacted]');
               if (narrow) {
                 core.setOutput('since', g[1]);
+                core.setOutput('since_bases', g[3]);
                 // Its findings, for the extraction to carry over any the narrowed review drops with no change at its
                 // line; none when the owner ruled on that commit after that review, since the ruling rejected them.
                 // As the review wrote them: the posted comment's scrub (a zero-width space after @, &lt;!--) undone.
@@ -173,6 +178,7 @@ jobs:
         id: diff
         env:
           SINCE: ${{ steps.context.outputs.since }}
+          SINCE_BASES: ${{ steps.context.outputs.since_bases }}
         run: |
           set -euo pipefail
           # A symlink in the tree could point Read at /proc or the home directory past the path rules below, or make
@@ -192,10 +198,16 @@ jobs:
           # since it are the diff. Checked again here, so a `since` that is not an earlier commit of this head stops
           # the review instead of narrowing it.
           from=(--merge-base "$BASE_SHA")
+          # the merge bases this diff is taken from, which the comment records for the next push's review
+          bases=$(git merge-base --all "$BASE_SHA" "$HEAD_SHA" | sort | paste -sd, -)
+          echo "bases=$bases" >> "$GITHUB_OUTPUT"
           if [ -n "${SINCE:-}" ]; then
             [[ "$SINCE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$SINCE" "$HEAD_SHA" || { echo "since $SINCE is not an earlier commit of $HEAD_SHA" >&2; exit 1; }
             # every merge base: a merge of an older side branch of the base adds one that the newest alone hides
             [ "$(git merge-base --all "$BASE_SHA" "$SINCE" | sort)" = "$(git merge-base --all "$BASE_SHA" "$HEAD_SHA" | sort)" ] || { echo "$HEAD_SHA merged its base since $SINCE" >&2; exit 1; }
+            # the previous review's own diff was taken from these: a base that moved onto this branch's commits shows
+            # changes neither diff has
+            [ "$bases" = "${SINCE_BASES:-}" ] || { echo "the base moved since the review of $SINCE" >&2; exit 1; }
             from=("$SINCE")
           fi
           # core.quotePath off: a non-ASCII path is written as it is ("güncel.php"), as findings name it
@@ -886,6 +898,7 @@ jobs:
       VERDICT: ${{ needs.claude.outputs.verdict || 'unavailable' }}
       TEXT: ${{ needs.claude.outputs.text }}
       REASON: ${{ needs.claude.outputs.reason || 'the job did not reach the verdict step' }}
+      BASES: ${{ needs.claude.outputs.bases }}
     steps:
       - name: Post or update the Claude comment
         id: post
@@ -910,7 +923,7 @@ jobs:
               // The fence outruns any backtick run in the text, so the text cannot close it.
               const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map(run => run.length + 1)));
               return [
-                `<!-- ai-review:claude sha=${head} verdict=${verdict} -->`,
+                `<!-- ai-review:claude sha=${head} verdict=${verdict}${/^[0-9a-f]{40}(,[0-9a-f]{40})*$/.test(process.env.BASES ?? '') ? ` bases=${process.env.BASES}` : ''} -->`,
                 '### Claude review',
                 `Commit \`${head.slice(0, 7)}\``,
                 '',
@@ -1024,7 +1037,7 @@ jobs:
             const codexFindings = codeReviewed && (openCodexThreads > 0 || (security?.commit_sha === head && security.has_unresolved_findings === true));
 
             const claude = comments.find(c => c.user.login === 'github-actions[bot]' && c.body.startsWith('<!-- ai-review:claude '));
-            const g = claude && /^<!-- ai-review:claude sha=([0-9a-f]+) verdict=(\w+) -->/.exec(claude.body);
+            const g = claude && /^<!-- ai-review:claude sha=([0-9a-f]+) verdict=(\w+)(?: bases=[0-9a-f,]+)? -->/.exec(claude.body);
             const claudeVerdict = g?.[1] === head ? g[2] : null;
 
             const askRe = /<!-- aifix sha=([0-9a-f]+) round=\d+ -->/;

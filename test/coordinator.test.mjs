@@ -657,9 +657,9 @@ test('the session finder and the extractor agree on the shape', async () => {
 
 // The post step: the text goes into a fence that outruns any backtick run in it, so nothing it holds renders.
 const postComment = stepScript('post', 'github', 'context');
-async function posted(text, verdict = 'findings', reason = '', { claudeResult = 'success', prHead = HEAD } = {}) {
+async function posted(text, verdict = 'findings', reason = '', { claudeResult = 'success', prHead = HEAD, bases = '' } = {}) {
   const bodies = [];
-  Object.assign(process.env, { HEAD_SHA: HEAD, VERDICT: verdict, TEXT: text, REASON: reason, CLAUDE_RESULT: claudeResult });
+  Object.assign(process.env, { HEAD_SHA: HEAD, VERDICT: verdict, TEXT: text, REASON: reason, CLAUDE_RESULT: claudeResult, BASES: bases });
   const github = { paginate: async () => [], rest: {
     pulls: { get: async () => ({ data: { head: { sha: prHead } } }) },
     issues: { listComments: () => {}, createComment: async ({ body }) => bodies.push(body), updateComment: async ({ body }) => bodies.push(body) },
@@ -886,4 +886,10 @@ test('a hunk whose clip falls in a later part is still judged on its whole copy'
     { type: 'assistant', message: { model: GATE, content: [{ type: 'text', text: '…' }] } }, done('VERDICT: CLEAN\nNot reviewed: none')],
   { files: { '.ai-review.diff': one, '.ai-review.diff.2': two, '.ai-review.skipped.diff': skipped }, parts: '2', since: SINCE, previous: '1. [P1] a.js:1650 — x — y → z — w' });
   assert.match(r.text, /^1\. \[P1\] a\.js:1650 — x — y → z — w \(carried over/m);
+});
+
+test('the marker records the merge bases the reviewed diff was taken from, and only well-formed ones', async () => {
+  const two = `${'c'.repeat(40)},${'d'.repeat(40)}`;
+  assert.equal((await posted('VERDICT: CLEAN', 'clean', '', { bases: two })).split('\n')[0], `<!-- ai-review:claude sha=${HEAD} verdict=clean bases=${two} -->`);
+  assert.equal((await posted('VERDICT: CLEAN', 'clean', '', { bases: 'x -->' })).split('\n')[0], `<!-- ai-review:claude sha=${HEAD} verdict=clean -->`);
 });

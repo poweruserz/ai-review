@@ -73,7 +73,7 @@ No run hands state to the next one. Each job reads the pull request afresh, and 
 
 | Marker | Written by | Read by |
 | --- | --- | --- |
-| `<!-- ai-review:claude sha=… verdict=… -->` | `post`, as `github-actions[bot]` | `coordinate`, `context` |
+| `<!-- ai-review:claude sha=… verdict=… bases=… -->` | `post`, as `github-actions[bot]` | `coordinate`, `context` |
 | `codex-review-state:v1 {json} -->` | Codex, as `chatgpt-codex-connector[bot]`, in its one summary comment | `coordinate`, `nudge-codex.mjs` |
 | `<!-- ai-review:ruled sha=<full head SHA> -->` | the repository owner, after rejecting findings | `coordinate`, `context` |
 | `<!-- aifix sha=… round=… -->` | the `CODEX_TRIGGER_PAT` account (`codex-fixes` only) | `coordinate` |
