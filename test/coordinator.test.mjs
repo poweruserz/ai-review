@@ -814,3 +814,24 @@ test('a carried finding the quote cannot place moves with the lines added or rem
   const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('a.js', 1, 8), '1. [P1] a.js:9 — x — y → z — w');
   assert.equal(r.text, 'VERDICT: FINDINGS\n1. [P1] a.js:10 — x — y → z — w (carried over from the review of bbbbbbb: no change since touches this line)\nNot reviewed: none');
 });
+
+test('a clipped file whose hunks are in a part and in the skipped diff shifts a carried line once', async () => {
+  const skipped = '===== The whole diff of each file clipped in ./.ai-review.diff =====\n' + hunkAt('a.js', 1, 8);
+  const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('a.js', 1, 8), '1. [P1] a.js:9 — x — y → z — w', { '.ai-review.skipped.diff': skipped });
+  assert.match(r.text, /^1\. \[P1\] a\.js:10 — /m);
+});
+
+const findingLines = (text) => text.split('\n').filter(l => /^\d+\. \[P[01]\] /.test(l));
+
+test('a finding with no path repeated as it was posted, carried-over note and all, is not carried again', async () => {
+  const line = '1. [P1] bug in the alerts. (carried over from the review of bbbbbbb: it names no line a change could touch)';
+  const r = await narrowed(`VERDICT: FINDINGS\n${line}\nNot reviewed: none`, hunkAt('b.js', 1, 8), line);
+  assert.equal(findingLines(r.text).length, 1);
+});
+
+test('a finding repeated from the scrubbed comment it was shown in is not carried again', async () => {
+  for (const [shown, kept] of [['&lt;!-- x', '<!-- x'], ['@\u200bInjectable x', '@Injectable x']]) {
+    const r = await narrowed(`VERDICT: FINDINGS\n1. [P1] a.js:9 — ${shown} — y → z — w\nNot reviewed: none`, hunkAt('b.js', 1, 8), `1. [P1] a.js:9 — ${kept} — y → z — w`);
+    assert.equal(findingLines(r.text).length, 1, shown);
+  }
+});

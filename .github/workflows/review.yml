@@ -771,17 +771,20 @@ jobs:
                       // [first old line, last old line, lines added minus lines removed]
                       const h = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l);
                       if (h) header = false;
-                      if (h && file) hunks.set(file, [...(hunks.get(file) ?? []), [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1) - 1, Number(h[3] ?? 1) - Number(h[2] ?? 1)]]);
+                      // a clipped file's first hunks are in a part and again in the skipped diff: once each
+                      if (h && file && !(hunks.get(file) ?? []).some(([a]) => a === Number(h[1]))) hunks.set(file, [...(hunks.get(file) ?? []), [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1) - 1, Number(h[3] ?? 1) - Number(h[2] ?? 1)]]);
                     }
                   }
                   // its file and its words, without the line: one finding repeated stands for no other file's
-                  const words = (l) => l.replace(/^(\d+\. )?\[P[01]\] (.+?)(:\d+)? — /, '$2 — ').replace(/( \((anchor|carried over)[^()]*\))+$/, '');
+                  // the answer repeats the posted comment, scrubbed and with its notes; the previous review has neither
+                  const plain = (l) => l.replace(/\u200b/g, '').replace(/&lt;!--/g, '<!--').replace(/^\d+\. /, '').replace(/( \((anchor|carried over)[^()]*\))+$/, '');
+                  const words = (l) => plain(l).replace(/^\[P[01]\] (.+?)(:\d+)? — /, '$1 — ');
                   const said = new Set(rest.map(words));
                   for (const l of process.env.PREVIOUS.split('\n')) {
                     const m = /^\d+\. (\[P[01]\] (.+?)(?::(\d+))? — .*?)( \((anchor|carried over)[^()]*\))*$/.exec(l);
                     if (!m) {  // no "path — " to go by: carried whole, unless the answer has the same line
-                      const whole = l.replace(/^\d+\. /, '').replace(/( \((anchor|carried over)[^()]*\))+$/, '');
-                      if (!rest.some(r => r.replace(/^\d+\. /, '') === whole))
+                      const whole = plain(l);
+                      if (!rest.some(r => plain(r) === whole))
                         carried.push(`${whole} (carried over from the review of ${process.env.SINCE.slice(0, 7)}: it names no line a change could touch)`);
                       continue;
                     }
