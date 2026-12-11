@@ -793,3 +793,11 @@ test('a finding in a file renamed since follows it to its new name', async () =>
   const dropped = await narrowed('VERDICT: CLEAN\nNot reviewed: none', moved, was, checkout);
   assert.equal(dropped.text, 'VERDICT: FINDINGS\n1. [P1] new.js:3 — x — y → z — `bad();` (carried over from the review of bbbbbbb: no change since touches this line)\nNot reviewed: none');
 });
+
+test('a finding in a path with a space is parsed whole', async () => {
+  // git ends a ---/+++ line with a tab when the path has a space
+  const diff = 'diff --git a/docs/user guide.js b/docs/user guide.js\n--- a/docs/user guide.js\t\n+++ b/docs/user guide.js\t\n@@ -5,8 +5,9 @@\n' + ' x\n'.repeat(8) + '+y\n';
+  assert.equal((await narrowed('VERDICT: CLEAN\nNot reviewed: none', diff, '1. [P1] docs/user guide.js:9 — x — y → z — w')).verdict, 'clean');
+  const repeated = await narrowed('VERDICT: FINDINGS\n1. [P1] docs/user guide.js:14 — x — y → z — w\nNot reviewed: none', hunkAt('b.js', 1, 8), '1. [P1] docs/user guide.js:12 — x — y → z — w');
+  assert.equal(repeated.text, 'VERDICT: FINDINGS\n1. [P1] docs/user guide.js:14 — x — y → z — w\nNot reviewed: none');
+});

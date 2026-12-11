@@ -625,7 +625,7 @@ jobs:
               // Each finding ends with the line it points to, quoted, and the checkout is here: a quote found on
               // another line moves the number, one found nowhere is marked, and no finding is ever dropped.
               const anchor = (l) => {
-                const m = /^(\d+\. \[P[01]\] )(\S+?):(\d+)( — .* — )`([^`]+)`$/.exec(l);
+                const m = /^(\d+\. \[P[01]\] )(.+?):(\d+)( — .* — )`([^`]+)`$/.exec(l);  // a path may hold a space
                 if (!m) return l;
                 const [, lead, path, line, mid, quote] = m;
                 try {
@@ -765,7 +765,7 @@ jobs:
                       const again = more;
                       more = l === '… the diff of this file continues from the previous part';
                       if (l.startsWith('diff --git ') && !again) [file, header] = ['', true];
-                      else if (header && l.startsWith('--- ')) file = /^--- "?a\/(.*?)"?$/.exec(l)?.[1] ?? '';
+                      else if (header && l.startsWith('--- ')) file = /^--- "?a\/(.*?)"?\t?$/.exec(l)?.[1] ?? '';  // a tab after a path with a space
                       else if (header && l.startsWith('rename from ')) from = l.slice('rename from '.length);
                       else if (header && l.startsWith('rename to ') && from) renames.set(from, l.slice('rename to '.length));
                       const h = /^@@ -(\d+)(?:,(\d+))? \+/.exec(l);
@@ -774,10 +774,10 @@ jobs:
                     }
                   }
                   // its file and its words, without the line: one finding repeated stands for no other file's
-                  const words = (l) => l.replace(/^(\d+\. )?\[P[01]\] (\S+?)(:\d+)? /, '$2 ').replace(/( \((anchor|carried over)[^()]*\))+$/, '');
+                  const words = (l) => l.replace(/^(\d+\. )?\[P[01]\] (.+?)(:\d+)? — /, '$2 — ').replace(/( \((anchor|carried over)[^()]*\))+$/, '');
                   const said = new Set(rest.map(words));
                   for (const l of process.env.PREVIOUS.split('\n')) {
-                    const m = /^\d+\. (\[P[01]\] (\S+?)(?::(\d+))? .*?)( \((anchor|carried over)[^()]*\))*$/.exec(l);
+                    const m = /^\d+\. (\[P[01]\] (.+?)(?::(\d+))? — .*?)( \((anchor|carried over)[^()]*\))*$/.exec(l);
                     if (!m) continue;
                     const [, finding, path, line] = m;
                     const named = renames.has(path) ? finding.replace(`] ${path}`, `] ${renames.get(path)}`) : finding;
