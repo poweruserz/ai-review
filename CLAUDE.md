@@ -60,12 +60,12 @@ A job of a reusable workflow checks out the caller's pull request, not this repo
 
 The model reads untrusted code, so the job it runs in can write nothing. The steps of `claude`, by `id`:
 
-1. `diff` (bash) writes `.ai-review.diff`, `.ai-review.skipped.diff` (lockfiles, generated files, clipped files) and `.ai-review.rules` (the `AGENTS.md` files of the base commit, so a pull request cannot rewrite its own rules). A diff past 40,000 bytes continues in `.ai-review.diff.2`, `.3` and so on, each small enough for one Read. The step also picks the reviewer by that size (outputs `model` and `effort`): Opus 5.5 at xhigh effort for every diff since 2026-12-10, when Mythos 5.2's usage ran out (before that, Mythos 5.2 at medium effort for a diff in one part); a diff in several parts also gets subagents.
-2. `context` writes `.ai-review.context`: the pull request text, the previous Claude review, the owner's rulings, and the diff since that review.
+1. `context` writes `.ai-review.context`: the pull request text, the previous Claude review, the owner's rulings, and the diff since that review. When that review read its whole diff and its commit is an ancestor of the head, it outputs `since` (only when the branch did not merge its base since: same merge base with the base before and after) instead of putting in the diff since, and the `diff` step diffs from there, and `previous`, that review's finding lines (none when the owner ruled on that commit). It runs before `diff` removes the symlinks, so it deletes its own file before writing it, and writes with `wx`.
+2. `diff` (bash) writes `.ai-review.diff` (against the base, or from `since`), `.ai-review.skipped.diff` (lockfiles, generated files, clipped files) and `.ai-review.rules` (the `AGENTS.md` files of the base commit, so a pull request cannot rewrite its own rules). A diff past 40,000 bytes continues in `.ai-review.diff.2`, `.3` and so on, each small enough for one Read. The step also picks the reviewer by that size (outputs `model` and `effort`): Opus 5.5 at xhigh effort for every diff since 2026-12-10, when Mythos 5.2's usage ran out (before that, Mythos 5.2 at medium effort for a diff in one part); a diff in several parts also gets subagents.
 3. `search` writes the embedded MCP server (grep and glob through git, no shell) and the definition of `reviewer`, the one subagent type (output `agents`).
 4. `claude` runs the review with Read, grep and glob only. A diff in several parts also gets the Agent tool, to hand areas of it to `reviewer` subagents that hold the same three tools and cannot start subagents of their own.
 5. `session` and `wrapup` resume the same session with tools off when it ran out of turns or budget, or wrapped the verdict in other text.
-6. `result` checks the execution record (the model the `diff` step picked on every answer, a subagent's included; search server connected; no Read outside the workspace, by the session or a subagent; no call for a subagent other than a plain `reviewer`; answer shape; every line of the diff returned by a Read of the session itself, which is one whose call and result both carry `parent_tool_use_id: null`), anchors each finding to its quoted line, carries over findings that a resumed answer dropped, and scrubs credentials. Its outputs are `verdict` (`clean`, `findings` or `unavailable`), `text` and `reason`.
+6. `result` checks the execution record (the model the `diff` step picked on every answer, a subagent's included; search server connected; no Read outside the workspace, by the session or a subagent; no call for a subagent other than a plain `reviewer`; answer shape; every line of the diff returned by a Read of the session itself, which is one whose call and result both carry `parent_tool_use_id: null`), anchors each finding to its quoted line, carries over findings that a resumed answer dropped and, on a narrowed review, each previous finding it did not repeat and no hunk of the diff since covers, and scrubs credentials. Its outputs are `verdict` (`clean`, `findings` or `unavailable`), `text` and `reason`.
 
 ### State is comments and statuses
 
@@ -73,7 +73,7 @@ No run hands state to the next one. Each job reads the pull request afresh, and 
 
 | Marker | Written by | Read by |
 | --- | --- | --- |
-| `<!-- ai-review:claude sha=… verdict=… -->` | `post`, as `github-actions[bot]` | `coordinate`, `context` |
+| `<!-- ai-review:claude sha=… verdict=… bases=… -->` | `post`, as `github-actions[bot]` | `coordinate`, `context` |
 | `codex-review-state:v1 {json} -->` | Codex, as `chatgpt-codex-connector[bot]`, in its one summary comment | `coordinate`, `nudge-codex.mjs` |
 | `<!-- ai-review:ruled sha=<full head SHA> -->` | the repository owner, after rejecting findings | `coordinate`, `context` |
 | `<!-- aifix sha=… round=… -->` | the `CODEX_TRIGGER_PAT` account (`codex-fixes` only) | `coordinate` |
@@ -104,7 +104,8 @@ A test keeps these in step:
 
 Nothing but you keeps these in step:
 
-- The finding line format in the prompt, and the code that parses it: `shaped`, `anchor` and the carry-over in `result`, which splits a finding on spaces to find its path, and `scripts/review-outcomes.mjs`, which reads findings back from the posted comment.
+- The narrowed carry-over and what it reads: the `scrub` in `result`, which `context` undoes for `previous` and the carry-over for the answer (a zero-width space after `@`, `&lt;!--`), and whose PEM rule makes `context` not narrow (`[redacted]` can stand for lost finding lines); the continuation line the `diff` step's splitter writes, which `result` follows across parts; and `.ai-review.skipped.diff`, where a clipped file's tail is, whose hunks clear a finding only as far as the session read them.
+- The finding line format in the prompt, and the code that parses it: `shaped`, `anchor` and both carry-overs in `result` (the narrowed one matches a finding's file and words, its line first, one answer line for one previous finding), which splits a finding on spaces to find its path, and `scripts/review-outcomes.mjs`, which reads findings back from the posted comment.
 - The names of the diff files (`.ai-review.diff`, then `.ai-review.diff.2` and up): the `diff` step that writes them, the prompt that names them, and the read check in `result`.
 - The comment layout that `post` builds (marker, heading, commit line, blank line, fenced text), which `context` and `decide` read back by position.
 - The noise list (lockfiles, minified, vendored, generated): the `noise=(…)` array in the `diff` step, and `NOISE` in `search-mcp.mjs` and in its embedded copy.
@@ -113,4 +114,5 @@ Nothing but you keeps these in step:
 - The status descriptions. `nudge-codex.mjs` matches `waiting for Codex` at the start, and sessions act on the wording.
 - The two reviewers and the size rule: the `if [ "$parts" -gt 1 ]` line of the `diff` step (the only place a model is named; `MODEL` in the `result` step follows it), the tests that quote it (`test/diff-step.test.mjs`, `test/workflow-security.test.mjs`), the pull request text in `scripts/enrol.sh`, and the README. `GATE` in `test/coordinator.test.mjs` is only the name its fakes use.
 - What a subagent may do: the `--tools` and `--disallowedTools` lines and the three `CLAUDE_CODE_…` subagent variables of the `claude` job, the `reviewer` definition in the `search` step, the prompt paragraph that tells the session how to use it, and the checks in `result` (its Reads count for the workspace check, not for the diff).
+- When a review counts as having read its whole diff: the `narrow` test in `context` (`Not reviewed: none`, no ` — not reviewed: ` finding) and the formats the `result` step writes for unread files.
 - A behavior change, its comment in `review.yml`, and its paragraph in `README.md`.

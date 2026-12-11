@@ -12,7 +12,7 @@
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const MARKER = /^<!-- ai-review:claude sha=([0-9a-f]{40}) verdict=(clean|findings|unavailable) -->/;
+const MARKER = /^<!-- ai-review:claude sha=([0-9a-f]{40}) verdict=(clean|findings|unavailable)(?: bases=[0-9a-f,]+)? -->/;
 
 // One review per version of the comment: the post job edits a single comment, so the earlier reviews are its edit
 // history (newest first, and the oldest entry holds the original body, dated by the comment itself).
