@@ -139,7 +139,8 @@ jobs:
               // Only a review that read its whole diff covers it: a "Not reviewed" line naming files, or a finding the
               // extraction carried for unread lines, brings back the whole diff, and so does a rewritten branch.
               // A merge of the base since can drop the base's changes with no hunk of its own in the diff since.
-              const fork = async (c) => { try { return (await git('merge-base', base, c)).trim(); } catch { return ''; } };
+              // every merge base, sorted: a merge of an older side branch of the base adds one the newest hides
+              const fork = async (c) => { try { return (await git('merge-base', '--all', base, c)).trim().split(/\s+/).sort().join(' '); } catch { return ''; } };
               const sameBase = ancestor && (await fork(g[1])) === (await fork(head));
               // the posted text went through the scrub, whose PEM rule can swallow whole finding lines
               narrow = sameBase && /^Not reviewed: none$/im.test(text) && !/ — not reviewed: /.test(text) && !text.includes('[redacted]');
@@ -193,7 +194,8 @@ jobs:
           from=(--merge-base "$BASE_SHA")
           if [ -n "${SINCE:-}" ]; then
             [[ "$SINCE" =~ ^[0-9a-f]{40}$ ]] && git merge-base --is-ancestor "$SINCE" "$HEAD_SHA" || { echo "since $SINCE is not an earlier commit of $HEAD_SHA" >&2; exit 1; }
-            [ "$(git merge-base "$BASE_SHA" "$SINCE")" = "$(git merge-base "$BASE_SHA" "$HEAD_SHA")" ] || { echo "$HEAD_SHA merged its base since $SINCE" >&2; exit 1; }
+            # every merge base: a merge of an older side branch of the base adds one that the newest alone hides
+            [ "$(git merge-base --all "$BASE_SHA" "$SINCE" | sort)" = "$(git merge-base --all "$BASE_SHA" "$HEAD_SHA" | sort)" ] || { echo "$HEAD_SHA merged its base since $SINCE" >&2; exit 1; }
             from=("$SINCE")
           fi
           # core.quotePath off: a non-ASCII path is written as it is ("güncel.php"), as findings name it

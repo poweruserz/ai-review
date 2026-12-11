@@ -39,7 +39,7 @@ async function run(comments, { ancestor = true, body = 'Why: because.', merged =
   const context = { repo: { owner: 'o', repo: 'r' }, payload: { pull_request: { number: 1, title: 'Add X', body, head: { ref: 'feat' }, base: { ref: 'main' } } } };
   const exec = {
     exec: async (cmd, args) => { assert.deepEqual([cmd, args], ['git', ['merge-base', '--is-ancestor', OLD, HEAD]]); return ancestor ? 0 : 1; },
-    getExecOutput: async (cmd, args) => ({ stdout: args[0] === 'merge-base' ? `${merged && args[2] === HEAD ? 'd'.repeat(40) : BASE}\n` : args[0] === 'log' ? (assert.deepEqual(args, ['log', '--no-merges', '--format=%h %s%n%b', `${BASE}..${HEAD}`]), 'abc1234 Add X\nbody line\n\n') : `${cmd} ${args.join(' ')}\n` }),
+    getExecOutput: async (cmd, args) => ({ stdout: args[0] === 'merge-base' ? `${merged && args.at(-1) === HEAD ? `${BASE}\n${'d'.repeat(40)}` : BASE}\n` : args[0] === 'log' ? (assert.deepEqual(args, ['log', '--no-merges', '--format=%h %s%n%b', `${BASE}..${HEAD}`]), 'abc1234 Add X\nbody line\n\n') : `${cmd} ${args.join(' ')}\n` }),
   };
   const require = (m) => {
     assert.equal(m, 'fs');

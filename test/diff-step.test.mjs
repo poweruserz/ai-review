@@ -192,3 +192,23 @@ test('a path with non-ASCII letters is written as it is, not C-quoted', () => {
   assert.match(diff, /^diff --git a\/güncel\.php b\/güncel\.php$/m);
   assert.match(diff, /^--- a\/güncel\.php$/m);
 });
+
+test('a merge of an older side branch of the base, a second merge base, is never narrowed', () => {
+  const { dir, commit } = repo();
+  commit({ 'a.js': 'a = 0;\n', 'x.js': 'x = 0;\n' }, 'base');
+  git(dir, 'switch', '-q', '-c', 'side');
+  Object.assign(process.env, { GIT_AUTHOR_DATE: '2020-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z' });
+  const old = commit({ 'x.js': 'x = 1;\n' }, 'an old change on a side branch');
+  delete process.env.GIT_AUTHOR_DATE; delete process.env.GIT_COMMITTER_DATE;
+  git(dir, 'switch', '-q', 'main');
+  commit({ 'a.js': 'a = 1;\n' }, 'the fork point');
+  git(dir, 'switch', '-q', '-c', 'pr');
+  const reviewed = commit({ 'b.js': 'b = 1;\n' }, 'reviewed whole');
+  git(dir, 'switch', '-q', 'main');
+  git(dir, 'merge', '-q', '--no-edit', 'side');
+  const tip = git(dir, 'rev-parse', 'HEAD').trim();
+  git(dir, 'switch', '-q', 'pr');
+  git(dir, 'merge', '-q', '-s', 'ours', '-m', 'drop the side change', old);
+  const merged = git(dir, 'rev-parse', 'HEAD').trim();
+  assert.throws(() => run(dir, tip, merged, reviewed), /merged its base/);
+});
