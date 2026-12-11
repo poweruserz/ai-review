@@ -21,8 +21,8 @@ const writeContext = stepScript('context', 'github', 'context', 'core', 'exec', 
 const HEAD = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
 const BASE = 'c'.repeat(40);
-const claudeComment = (sha, verdict, text = 'VERDICT: FINDINGS\n1. [P1] a.js:1 — bug') => ({
-  user: { login: 'github-actions[bot]' },
+const claudeComment = (sha, verdict, text = 'VERDICT: FINDINGS\n1. [P1] a.js:1 — bug', updated_at = '2026-10-20T10:00:00Z') => ({
+  user: { login: 'github-actions[bot]' }, updated_at,
   body: `<!-- ai-review:claude sha=${sha} verdict=${verdict} -->\n### Claude review\nCommit \`${sha.slice(0, 7)}\`\n\n${verdict === 'unavailable' ? '_no verdict_' : `\`\`\`text\n${text}\n\`\`\``}`,
 });
 const ruling = (sha, login = 'o', body = 'Rejected: a.js:1 is fine', created_at = '2026-10-20T11:00:00Z') => ({
@@ -118,4 +118,15 @@ test('a branch that merged its base since the reviewed commit brings back the wh
   const text = await run([claudeComment(OLD, 'findings', WHOLE)], { merged: true });
   assert.deepEqual(outputs, {});
   assert.match(text, /The changes since commit bbbbbbb, which that review saw =====\ngit --attr-source/);
+});
+
+test('the previous findings are given as the review wrote them, without the scrub of the posted comment', async () => {
+  const scrubbed = 'VERDICT: FINDINGS\n1. [P1] packages/@\u200bacme/a.js:9 — &lt;!-- x — y → z — w\nNot reviewed: none';
+  await run([claudeComment(OLD, 'findings', scrubbed)]);
+  assert.equal(outputs.previous, '1. [P1] packages/@acme/a.js:9 — <!-- x — y → z — w');
+});
+
+test('a ruling older than the previous review result does not drop its findings', async () => {
+  await run([claudeComment(OLD, 'findings', WHOLE, '2026-10-20T12:00:00Z'), ruling(OLD)]);  // a re-run after the ruling
+  assert.deepEqual(outputs, { since: OLD, previous: '1. [P1] a.js:1 — bug' });
 });

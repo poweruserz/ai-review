@@ -183,3 +183,12 @@ test('a later push is diffed from the commit the previous review read whole, and
   assert.throws(() => run(dir, fix, merged, reviewed), /merged its base/);
   assert.match(run(dir, fix, merged).diff, /^diff --git a\/a\.js b\/a\.js$/m);
 });
+
+test('a path with non-ASCII letters is written as it is, not C-quoted', () => {
+  const { dir, commit } = repo();
+  const base = commit({ 'güncel.php': 'a\n' }, 'base');
+  const head = commit({ 'güncel.php': 'b\n' }, 'change');
+  const { diff } = run(dir, base, head);
+  assert.match(diff, /^diff --git a\/güncel\.php b\/güncel\.php$/m);
+  assert.match(diff, /^--- a\/güncel\.php$/m);
+});

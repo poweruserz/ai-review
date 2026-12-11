@@ -766,9 +766,21 @@ test('a finding in a file the changes since renamed is matched by its old path',
 });
 
 test('a hunk in the next part of the diff still counts for the file the part continues', async () => {
-  const files = { '.ai-review.diff': hunkAt('a.js', 30, 8), '.ai-review.diff.2': `… the diff of this file continues from the previous part\n${hunkAt('a.js', 5, 8).split('\n').slice(3).join('\n')}` };
+  const files = { '.ai-review.diff': hunkAt('a.js', 30, 8), '.ai-review.diff.2': `… the diff of this file continues from the previous part\ndiff --git a/a.js b/a.js\n${hunkAt('a.js', 5, 8).split('\n').slice(3).join('\n')}` };
   const [one, two] = Object.values(files).map(f => f.split('\n').length - 1);
   const r = await verdict([gateInit(), read('t1', '/w/.ai-review.diff'), result('t1', numbered(1, one)), read('t2', '/w/.ai-review.diff.2'), result('t2', numbered(1, two)), answer(), done('VERDICT: CLEAN\nNot reviewed: none')],
     { files, parts: '2', since: SINCE, previous: '1. [P1] a.js:9 — x — y → z — w' });
   assert.equal(r.verdict, 'clean');
+});
+
+test('a hunk only in the skipped diff (a clipped file\'s tail) still counts', async () => {
+  const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('b.js', 1, 8), undefined, { '.ai-review.skipped.diff': hunkAt('a.js', 5, 8) });
+  assert.equal(r.verdict, 'clean');
+});
+
+test('a repeated finding stands only for the previous one in its own file', async () => {
+  const previous = '1. [P1] a.js:9 — x — y → z — w\n2. [P1] b.js:9 — x — y → z — w';
+  const r = await narrowed('VERDICT: FINDINGS\n1. [P1] a.js:9 — x — y → z — w\nNot reviewed: none', hunkAt('c.js', 1, 8), previous);
+  assert.match(r.text, /^2\. \[P1\] b\.js:9 — x — y → z — w \(carried over/m);
+  assert.doesNotMatch(r.text, /^\d+\. \[P1\] a\.js:9 .*carried over/m);
 });

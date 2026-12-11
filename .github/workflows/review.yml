@@ -145,9 +145,11 @@ jobs:
               if (narrow) {
                 core.setOutput('since', g[1]);
                 // Its findings, for the extraction to carry over any the narrowed review drops with no change at its
-                // line; none when the owner ruled on that commit, since the ruling rejected them.
-                if (!comments.some(c => c.user.login === owner && c.body.startsWith(`<!-- ai-review:ruled sha=${g[1]} `)))
-                  core.setOutput('previous', text.split('\n').filter(l => /^\d+\. \[P[01]\] /.test(l)).join('\n'));
+                // line; none when the owner ruled on that commit after that review, since the ruling rejected them.
+                // As the review wrote them: the posted comment's scrub (a zero-width space after @, &lt;!--) undone.
+                if (!comments.some(c => c.user.login === owner && c.body.startsWith(`<!-- ai-review:ruled sha=${g[1]} `) && c.created_at > claude.updated_at))
+                  core.setOutput('previous', text.split('\n').filter(l => /^\d+\. \[P[01]\] /.test(l)).join('\n')
+                    .replace(/\u200b/g, '').replace(/&lt;!--/g, '<!--'));
               }
               else if (ancestor) since = { sha: g[1], diff: await git(`--attr-source=${base}`, 'diff', g[1], head) };
             }
@@ -193,7 +195,8 @@ jobs:
             [ "$(git merge-base "$BASE_SHA" "$SINCE")" = "$(git merge-base "$BASE_SHA" "$HEAD_SHA")" ] || { echo "$HEAD_SHA merged its base since $SINCE" >&2; exit 1; }
             from=("$SINCE")
           fi
-          gdiff() { git --attr-source="$BASE_SHA" diff "${from[@]}" "$HEAD_SHA" "$@"; }
+          # core.quotePath off: a non-ASCII path is written as it is ("güncel.php"), as findings name it
+          gdiff() { git -c core.quotePath=false --attr-source="$BASE_SHA" diff "${from[@]}" "$HEAD_SHA" "$@"; }
           # 8 lines of context instead of 3, so a hunk shows its function more often and costs no Read.
           gdiff -U8 -- . "${keep[@]}" > "$RUNNER_TEMP/diff.full"
           gdiff -- "${skip[@]}" > .ai-review.skipped.diff
@@ -749,22 +752,26 @@ jobs:
                 // out: each one it does not repeat (the same words after path:line) is carried over, unless a hunk of
                 // the diff since covers its line. A finding with no line is carried whenever it is not repeated.
                 if (process.env.SINCE && process.env.PREVIOUS) {
-                  // Keyed by the old path (a finding names the file as it was), across parts (a part may continue a
-                  // file); a hunk @@ -a,n covers old lines a to a+n-1. Only header lines name a file: "--- " can be content.
+                  // Keyed by the old path (a finding names the file as it was), across parts (a part that continues a
+                  // file repeats only its diff --git line), and in the skipped diff (a clipped file's tail is only
+                  // there); a hunk @@ -a,n covers old lines a to a+n-1. Only header lines name a file: "--- " can be content.
                   const hunks = new Map();
-                  let file = '', header = false;
-                  for (const part of parts) {
+                  let file = '', header = false, more = false;
+                  for (const part of [...parts, '.ai-review.skipped.diff']) {
                     let src = [];
                     try { src = fs.readFileSync(part, 'utf8').split('\n'); } catch {}
                     for (const l of src) {
-                      if (l.startsWith('diff --git ')) [file, header] = ['', true];
+                      const again = more;
+                      more = l === '… the diff of this file continues from the previous part';
+                      if (l.startsWith('diff --git ') && !again) [file, header] = ['', true];
                       else if (header && l.startsWith('--- ')) file = /^--- "?a\/(.*?)"?$/.exec(l)?.[1] ?? '';
                       const h = /^@@ -(\d+)(?:,(\d+))? \+/.exec(l);
                       if (h) header = false;
                       if (h && file) hunks.set(file, [...(hunks.get(file) ?? []), [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1) - 1]]);
                     }
                   }
-                  const words = (l) => l.replace(/^(\d+\. )?\[P[01]\] \S+ /, '').replace(/( \((anchor|carried over)[^()]*\))+$/, '');
+                  // its file and its words, without the line: one finding repeated stands for no other file's
+                  const words = (l) => l.replace(/^(\d+\. )?\[P[01]\] (\S+?)(:\d+)? /, '$2 ').replace(/( \((anchor|carried over)[^()]*\))+$/, '');
                   const said = new Set(rest.map(words));
                   for (const l of process.env.PREVIOUS.split('\n')) {
                     const m = /^\d+\. (\[P[01]\] (\S+?)(?::(\d+))? .*?)( \((anchor|carried over)[^()]*\))*$/.exec(l);

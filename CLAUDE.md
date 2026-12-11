@@ -104,7 +104,8 @@ A test keeps these in step:
 
 Nothing but you keeps these in step:
 
-- The finding line format in the prompt, and the code that parses it: `shaped`, `anchor` and both carry-overs in `result` (the narrowed one matches the words after `path:line`), which splits a finding on spaces to find its path, and `scripts/review-outcomes.mjs`, which reads findings back from the posted comment.
+- The narrowed carry-over and what it reads: the `scrub` in `result`, which `context` undoes for `previous` (a zero-width space after `@`, `&lt;!--`); the continuation line the `diff` step's splitter writes, which `result` follows across parts; and `.ai-review.skipped.diff`, where a clipped file's tail is.
+- The finding line format in the prompt, and the code that parses it: `shaped`, `anchor` and both carry-overs in `result` (the narrowed one matches a finding's file and words, without the line), which splits a finding on spaces to find its path, and `scripts/review-outcomes.mjs`, which reads findings back from the posted comment.
 - The names of the diff files (`.ai-review.diff`, then `.ai-review.diff.2` and up): the `diff` step that writes them, the prompt that names them, and the read check in `result`.
 - The comment layout that `post` builds (marker, heading, commit line, blank line, fenced text), which `context` and `decide` read back by position.
 - The noise list (lockfiles, minified, vendored, generated): the `noise=(…)` array in the `diff` step, and `NOISE` in `search-mcp.mjs` and in its embedded copy.
