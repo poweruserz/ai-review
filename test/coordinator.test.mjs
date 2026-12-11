@@ -851,3 +851,28 @@ test('one repeated finding stands for one previous finding of the same words, th
     assert.match(r.text, new RegExp(`^2\\. \\[P1\\] a\\.js:${other} — x — y → z — w \\(carried over`, 'm'), said);
   }
 });
+
+test('a hunk a part clips clears a finding past the clip only when its whole copy was read', async () => {
+  const head = 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -1,1800 +1,1801 @@\n';
+  const part = head + ' x\n x\n… clipped: 1799 more lines of this file in the diff; its whole diff is in ./.ai-review.skipped.diff\n';
+  const skipped = '===== The whole diff of each file clipped in ./.ai-review.diff =====\n' + head + ' x\n'.repeat(4) + '+y\n';
+  const previous = '1. [P1] a.js:1650 — x — y → z — w';
+  const unread = await narrowed('VERDICT: CLEAN\nNot reviewed: none', part, previous, { '.ai-review.skipped.diff': skipped });
+  assert.match(unread.text, /^1\. \[P1\] a\.js:1650 — x — y → z — w \(carried over/m);
+  assert.equal((await narrowed('VERDICT: CLEAN\nNot reviewed: none', part, previous, { '.ai-review.skipped.diff': skipped }, true)).verdict, 'clean');
+});
+
+test('a skipped hunk only a subagent read clears no finding', async () => {
+  const sub = (m) => ({ ...m, parent_tool_use_id: 'a1' });
+  const diff = hunkAt('b.js', 1, 8), skipped = hunkAt('a.js', 5, 8);
+  const r = await verdict([gateInit(), read('t1', '/w/.ai-review.diff'), result('t1', numbered(1, diff.split('\n').length - 1)),
+    sub(read('s1', '/w/.ai-review.skipped.diff')), sub(result('s1', numbered(1, skipped.split('\n').length - 1))),
+    { type: 'assistant', message: { model: GATE, content: [{ type: 'text', text: '…' }] } }, done('VERDICT: CLEAN\nNot reviewed: none')],
+  { files: { '.ai-review.diff': diff, '.ai-review.skipped.diff': skipped }, since: SINCE, previous: '1. [P1] a.js:9 — x — y → z — w' });
+  assert.match(r.text, /^1\. \[P1\] a\.js:9 — x — y → z — w \(carried over/m);
+});
+
+test('a repeat of a finding a change touched stands for it, not for another of the same words', async () => {
+  const r = await narrowed('VERDICT: FINDINGS\n1. [P1] a.js:10 — x — y → z — w\nNot reviewed: none', hunkAt('a.js', 5, 8), '1. [P1] a.js:9 — x — y → z — w\n2. [P1] a.js:29 — x — y → z — w');
+  assert.match(r.text, /^2\. \[P1\] a\.js:30 — x — y → z — w \(carried over/m);
+});
