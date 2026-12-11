@@ -801,3 +801,16 @@ test('a finding in a path with a space is parsed whole', async () => {
   const repeated = await narrowed('VERDICT: FINDINGS\n1. [P1] docs/user guide.js:14 — x — y → z — w\nNot reviewed: none', hunkAt('b.js', 1, 8), '1. [P1] docs/user guide.js:12 — x — y → z — w');
   assert.equal(repeated.text, 'VERDICT: FINDINGS\n1. [P1] docs/user guide.js:14 — x — y → z — w\nNot reviewed: none');
 });
+
+test('a previous finding that names no path and line is carried whole unless repeated', async () => {
+  const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('b.js', 1, 8), '1. [P1] bug in the alerts.');
+  assert.equal(r.text, 'VERDICT: FINDINGS\n1. [P1] bug in the alerts. (carried over from the review of bbbbbbb: it names no line a change could touch)\nNot reviewed: none');
+  const repeated = await narrowed('VERDICT: FINDINGS\n1. [P1] bug in the alerts.\nNot reviewed: none', hunkAt('b.js', 1, 8), '1. [P1] bug in the alerts.');
+  assert.equal(repeated.text, 'VERDICT: FINDINGS\n1. [P1] bug in the alerts.\nNot reviewed: none');
+});
+
+test('a carried finding the quote cannot place moves with the lines added or removed above it', async () => {
+  // @@ -1,8 +1,9 adds a line above line 9
+  const r = await narrowed('VERDICT: CLEAN\nNot reviewed: none', hunkAt('a.js', 1, 8), '1. [P1] a.js:9 — x — y → z — w');
+  assert.equal(r.text, 'VERDICT: FINDINGS\n1. [P1] a.js:10 — x — y → z — w (carried over from the review of bbbbbbb: no change since touches this line)\nNot reviewed: none');
+});

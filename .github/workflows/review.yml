@@ -768,9 +768,10 @@ jobs:
                       else if (header && l.startsWith('--- ')) file = /^--- "?a\/(.*?)"?\t?$/.exec(l)?.[1] ?? '';  // a tab after a path with a space
                       else if (header && l.startsWith('rename from ')) from = l.slice('rename from '.length);
                       else if (header && l.startsWith('rename to ') && from) renames.set(from, l.slice('rename to '.length));
-                      const h = /^@@ -(\d+)(?:,(\d+))? \+/.exec(l);
+                      // [first old line, last old line, lines added minus lines removed]
+                      const h = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l);
                       if (h) header = false;
-                      if (h && file) hunks.set(file, [...(hunks.get(file) ?? []), [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1) - 1]]);
+                      if (h && file) hunks.set(file, [...(hunks.get(file) ?? []), [Number(h[1]), Number(h[1]) + Math.max(Number(h[2] ?? 1), 1) - 1, Number(h[3] ?? 1) - Number(h[2] ?? 1)]]);
                     }
                   }
                   // its file and its words, without the line: one finding repeated stands for no other file's
@@ -778,12 +779,20 @@ jobs:
                   const said = new Set(rest.map(words));
                   for (const l of process.env.PREVIOUS.split('\n')) {
                     const m = /^\d+\. (\[P[01]\] (.+?)(?::(\d+))? — .*?)( \((anchor|carried over)[^()]*\))*$/.exec(l);
-                    if (!m) continue;
+                    if (!m) {  // no "path — " to go by: carried whole, unless the answer has the same line
+                      const whole = l.replace(/^\d+\. /, '').replace(/( \((anchor|carried over)[^()]*\))+$/, '');
+                      if (!rest.some(r => r.replace(/^\d+\. /, '') === whole))
+                        carried.push(`${whole} (carried over from the review of ${process.env.SINCE.slice(0, 7)}: it names no line a change could touch)`);
+                      continue;
+                    }
                     const [, finding, path, line] = m;
-                    const named = renames.has(path) ? finding.replace(`] ${path}`, `] ${renames.get(path)}`) : finding;
+                    const spans = hunks.get(path) ?? [];
+                    if (line && spans.some(([a, b]) => Number(line) >= a && Number(line) <= b)) continue;
+                    // its line counts lines at that commit: the hunks above it move it to the head's, and the quote,
+                    // when it is found, to where the line is now
+                    const at = Number(line) + spans.filter(([, b]) => b < Number(line)).reduce((s, [, , d]) => s + d, 0);
+                    const named = finding.replace(`] ${path}${line ? `:${line}` : ''} — `, `] ${renames.get(path) ?? path}${line ? `:${at}` : ''} — `);
                     if (said.has(words(named))) continue;
-                    if (line && (hunks.get(path) ?? []).some(([a, b]) => Number(line) >= a && Number(line) <= b)) continue;
-                    // its line is the one at that commit: the quote moves it to where the line is now
                     carried.push(`${anchor(`0. ${named}`).slice(3)} (carried over from the review of ${process.env.SINCE.slice(0, 7)}: no change since touches this line)`);
                   }
                 }
