@@ -758,7 +758,7 @@ jobs:
                   // there); a hunk @@ -a,n covers old lines a to a+n-1. Only header lines name a file: "--- " can be content.
                   // A rename (git finds them by default) maps the old path to the new one, which the carried line names.
                   const hunks = new Map(), renames = new Map();
-                  let file = '', header = false, more = false, from = '';
+                  let file = '', header = false, more = false, from = '', hunk = null;  // a hunk stays open into the next part
                   for (const part of [...parts, '.ai-review.skipped.diff']) {
                     let src = [];
                     try { src = fs.readFileSync(part, 'utf8').split('\n'); } catch {}
@@ -767,7 +767,6 @@ jobs:
                     // read it: every part was, or a "not reviewed" finding follows and the next push is reviewed
                     // whole; the skipped diff as far as a Read returned it
                     const seen = parts.includes(part) ? null : new Set([...own].filter(([f]) => resolve(root, f) === resolve(root, part)).flatMap(([, ls]) => [...ls]));
-                    let hunk = null;
                     src.forEach((l, i) => {
                       const again = more;
                       more = l === '… the diff of this file continues from the previous part';
@@ -778,7 +777,7 @@ jobs:
                       // [first old line, last old line, lines added minus lines removed, read, clipped]
                       const h = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(l);
                       if (hunk && !seen && l.startsWith('… clipped: ')) [hunk[3], hunk[4]] = [false, true];  // its tail is not here
-                      if (h || l.startsWith('diff --git ') || l.startsWith('===== ')) hunk = null;
+                      if (h || (l.startsWith('diff --git ') && !again) || l.startsWith('===== ')) hunk = null;
                       if (h) header = false;
                       // a clipped file's first hunks are in a part and again in the skipped diff: once each, but the one
                       // the clip cut is judged on its whole copy

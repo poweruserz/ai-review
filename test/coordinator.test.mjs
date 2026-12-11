@@ -876,3 +876,14 @@ test('a repeat of a finding a change touched stands for it, not for another of t
   const r = await narrowed('VERDICT: FINDINGS\n1. [P1] a.js:10 — x — y → z — w\nNot reviewed: none', hunkAt('a.js', 5, 8), '1. [P1] a.js:9 — x — y → z — w\n2. [P1] a.js:29 — x — y → z — w');
   assert.match(r.text, /^2\. \[P1\] a\.js:30 — x — y → z — w \(carried over/m);
 });
+
+test('a hunk whose clip falls in a later part is still judged on its whole copy', async () => {
+  const one = 'diff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -1,1800 +1,1801 @@\n x\n';
+  const two = '… the diff of this file continues from the previous part\ndiff --git a/a.js b/a.js\n x\n… clipped: 1799 more lines of this file in the diff; its whole diff is in ./.ai-review.skipped.diff\n';
+  const skipped = '===== The whole diff of each file clipped in ./.ai-review.diff =====\n' + one + ' x\n'.repeat(3) + '+y\n';
+  const lines = (s) => s.split('\n').length - 1;
+  const r = await verdict([gateInit(), read('t1', '/w/.ai-review.diff'), result('t1', numbered(1, lines(one))), read('t2', '/w/.ai-review.diff.2'), result('t2', numbered(1, lines(two))),
+    { type: 'assistant', message: { model: GATE, content: [{ type: 'text', text: '…' }] } }, done('VERDICT: CLEAN\nNot reviewed: none')],
+  { files: { '.ai-review.diff': one, '.ai-review.diff.2': two, '.ai-review.skipped.diff': skipped }, parts: '2', since: SINCE, previous: '1. [P1] a.js:1650 — x — y → z — w' });
+  assert.match(r.text, /^1\. \[P1\] a\.js:1650 — x — y → z — w \(carried over/m);
+});
